@@ -82,9 +82,11 @@ how=$3
 name=porten-$RELEASE_VERSION-$target
 
 echo "== what the build needs"
+# git is for cargo, which fetches with it what Cargo.toml takes from a git
+# repository, and is to stop doing that by itself.
 if [ "$how" = trained ]; then
     floor=2.28
-    dnf install -y -q gcc gcc-c++ make cmake perl binutils findutils tar gzip >/dev/null
+    dnf install -y -q gcc gcc-c++ make cmake perl binutils findutils git tar gzip >/dev/null
 else
     floor=2.36
     # Debian names its compilers by its own word for the machine, and the
@@ -97,7 +99,7 @@ else
     esac
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
-    apt-get install -y -qq --no-install-recommends ca-certificates curl cmake make binutils \
+    apt-get install -y -qq --no-install-recommends ca-certificates curl git cmake make binutils \
         gcc g++ libc6-dev "gcc-$package" "g++-$package" >/dev/null
     # What cargo and the crates that build C look for.
     upper=$(echo "$target" | tr 'a-z-' 'A-Z_')
