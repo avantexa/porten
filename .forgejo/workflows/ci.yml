@@ -13,6 +13,8 @@ name: CI
 # among the files, and the image is built after it. When main has moved on
 # in between, the merge makes files of its own, and they are tested. A new
 # stable Rust between the two runs shows its lints on the next branch.
+#
+# What passed on main is then pushed to GitHub, where Porten is public.
 on:
   push:
     branches: ["**"]
@@ -208,6 +210,24 @@ jobs:
       # Last: the cache is saved when the job ends, with what this leaves.
       - name: Leave in the cache what the next job can use
         run: .forgejo/cache-keep.sh
+
+  publish:
+    name: Push main to GitHub
+    # After everything else has passed, the image too. Merging into main is
+    # publishing: .forgejo/publish.sh says what is looked at before.
+    needs: [rust, image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # All of the history: GitHub's main has to be found in it.
+          fetch-depth: 0
+      - name: Look at what is new and push it
+        env:
+          GH_PUSH_TOKEN: ${{ secrets.GH_PUSH_TOKEN }}
+          PRIVATE_WORDS: ${{ secrets.PRIVATE_WORDS }}
+        run: .forgejo/publish.sh
 
   trial-image:
     name: Build and push a trial image
