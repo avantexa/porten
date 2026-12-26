@@ -1,0 +1,23 @@
+# Changed from Pingora's for Porten: see FORK.md at the top of the repository.
+[package]
+name = "porten-http"
+version = "0.9.1"
+authors = ["Yuchen Wu <yuchen@cloudflare.com>"]
+license = "Apache-2.0"
+edition = "2021"
+publish = false
+categories = ["web-programming"]
+keywords = ["http", "pingora"]
+description = """
+HTTP request and response header types for Pingora.
+"""
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+[lib]
+name = "porten_http"
+path = "src/lib.rs"
+
+[dependencies]
+http = { workspace = true }
+bytes = { workspace = true }
+porten-error = { version = "0.9.1", path = "../porten-error" }

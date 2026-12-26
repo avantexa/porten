@@ -1,0 +1,31 @@
+# Changed from Pingora's for Porten: see FORK.md at the top of the repository.
+[package]
+name = "porten-lru"
+version = "0.9.1"
+authors = ["Yuchen Wu <yuchen@cloudflare.com>"]
+license = "Apache-2.0"
+edition = "2021"
+publish = false
+categories = ["algorithms", "caching"]
+keywords = ["lru", "cache", "pingora"]
+description = """
+LRU cache that focuses on memory efficiency, concurrency and persistence.
+"""
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+[lib]
+name = "porten_lru"
+path = "src/lib.rs"
+
+[dependencies]
+hashbrown = "0"
+parking_lot = "0"
+arrayvec = "0.7"
+log = { workspace = true }
+rand = "0.8"
+tokio = { workspace = true, features = ["sync", "rt", "macros"] }
+
+[dev-dependencies]
+lru = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+

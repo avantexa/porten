@@ -1,0 +1,61 @@
+{
+    admin off
+    auto_https off
+}
+
+# What each site logs: a JSON line per request on standard output, with what
+# the others write in theirs. Caddy's own line also carries every header of
+# the request and of the answer, which none of the others write; those go.
+# Caddy writes each line as it comes: it has no way to write them in batches.
+(log) {
+    log {
+        output stdout
+        format filter {
+            wrap json
+            fields {
+                request>headers delete
+                request>tls delete
+                request>remote_port delete
+                request>client_ip delete
+                request>proto delete
+                resp_headers delete
+                bytes_read delete
+                user_id delete
+                size delete
+            }
+        }
+    }
+    # The upstream, as the others say which one answered.
+    log_append upstream {http.reverse_proxy.upstream.hostport}
+}
+
+# The backend, over connections that are kept: as many idle ones as the load
+# has requests at once, as with the others, where Caddy's own 32 would have
+# it close the rest and open them again. One pool for all of Caddy's
+# threads, as large as Porten's 128 for each of four workers.
+(backend) {
+    reverse_proxy pb-backend:8080 {
+        transport http {
+            keepalive_idle_conns_per_host 512
+        }
+    }
+}
+
+http://plain.test:8080 {
+    import backend
+    import log
+}
+
+https://tls.test:8443 {
+    tls /etc/bench/cert.pem /etc/bench/key.pem
+    encode zstd gzip
+    import backend
+    import log
+}
+
+# WebSockets, passed on to an echo (bench/ws).
+https://ws.test:8443 {
+    tls /etc/bench/cert.pem /etc/bench/key.pem
+    reverse_proxy pb-echo:9000
+    import log
+}

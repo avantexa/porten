@@ -1,0 +1,30 @@
+# Changed from Pingora's for Porten: see FORK.md at the top of the repository.
+[package]
+name = "porten-base"
+version = "0.9.1"
+authors = ["Yuchen Wu <yuchen@cloudflare.com>"]
+license = "Apache-2.0"
+edition = "2021"
+publish = false
+description = """
+A framework to build fast, reliable and programmable networked systems at Internet scale.
+"""
+categories = ["asynchronous", "network-programming"]
+keywords = ["async", "proxy", "http", "pingora"]
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+name = "porten_base"
+path = "src/lib.rs"
+
+[package.metadata.docs.rs]
+rustc-args = ["--cfg", "tokio_unstable"]
+
+[dependencies]
+porten-core = { version = "0.9.1", path = "../porten-core" }
+porten-http = { version = "0.9.1", path = "../porten-http" }
+porten-timeout = { version = "0.9.1", path = "../porten-timeout" }
+porten-load-balancing = { version = "0.9.1", path = "../porten-load-balancing" }
+porten-proxy = { version = "0.9.1", path = "../porten-proxy" }
+porten-cache = { version = "0.9.1", path = "../porten-cache" }

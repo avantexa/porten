@@ -1,0 +1,259 @@
+name: Release
+
+# What a release is made of, built here from the tag and from nothing else:
+# an archive of the binary for each kind of machine, their checksums, and
+# the image, which holds the same binaries. For each, GitHub writes down
+# which commit and which run of this file it came from, so that anyone can
+# check a download against it: `gh attestation verify`, see the README.
+#
+# A tag vX.Y.Z pushed to a commit of main starts it (tools/release.sh makes
+# one). Started by hand it is a rehearsal, whatever it is started from:
+# everything is built, the image too, and nothing is published.
+#
+# The release is a draft until everything else is done, and published last:
+# with immutable releases switched on for the repository, nothing in it
+# changes after that. Until then a run that failed can be run again, and
+# does all of it again. A tag whose release is published is not published
+# a second time.
+#
+# Every action is named by its commit, and the job that publishes waits for
+# the `release` environment, which asks its reviewer. No job keeps the
+# token in its checkout, and none has a cache: a release is built from
+# nothing.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # Named, so that a step ends where a command in a pipe fails.
+    shell: bash
+
+env:
+  # The Rust that builds a release. Raised by hand, with the release that
+  # is first built by the new one.
+  RELEASE_RUST: "1.101.0"
+  # Only a pushed tag publishes.
+  PUBLISH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+
+jobs:
+  build:
+    name: Build for ${{ matrix.target }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # Each on a machine of its own kind, since the trained build runs
+          # what it trains (tools/release-build.sh).
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          # No runner is of this kind: built on x86-64 for it, untrained.
+          - target: armv7-unknown-linux-gnueabihf
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is the version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          echo "Cargo.toml says $version"
+          if [ "$PUBLISH" = true ] && [ "$REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $REF_NAME, and Cargo.toml says $version"
+            exit 1
+          fi
+      - name: Build, check and pack
+        env:
+          TARGET: ${{ matrix.target }}
+        run: tools/release-build.sh "$TARGET" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: porten-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Image and release
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write # the release
+      packages: write # the image
+      attestations: write # where each came from
+      id-token: write # signs that
+    env:
+      REF_NAME: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: porten-*
+          merge-multiple: true
+          path: dist
+
+      - name: The archives and their checksums
+        id: files
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse 'HEAD^{commit}')" >>"$GITHUB_OUTPUT"
+          cd dist
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu armv7-unknown-linux-gnueabihf; do
+            [ -s "porten-$version-$target.tar.gz" ] || { echo "::error::no archive for $target"; exit 1; }
+          done
+          set -- *
+          [ $# = 3 ] || { echo "::error::more than the three archives: $*"; exit 1; }
+          sha256sum porten-*.tar.gz >SHA256SUMS
+          cat SHA256SUMS
+
+      # A tag can be moved while its build runs, and a run can be started
+      # again long after: what is published is what was built, once, or
+      # nothing. A question that gets no answer ends the step.
+      - name: The tag names what was built, and is not published yet
+        if: env.PUBLISH == 'true'
+        env:
+          COMMIT: ${{ steps.files.outputs.commit }}
+        run: |
+          # The tag, and the commit behind it where the tag is an object of its own.
+          kind=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$REF_NAME" --jq .object.type)
+          now=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$REF_NAME" --jq .object.sha)
+          if [ "$kind" = tag ]; then
+            now=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$now" --jq .object.sha)
+          fi
+          [ "$now" = "$COMMIT" ] || { echo "::error::$REF_NAME names $now, and $COMMIT was built"; exit 1; }
+          # Every release with this tag, drafts too: true for a draft, false for one that is published.
+          drafts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$REF_NAME\") | .draft")
+          case "$drafts" in *false*) echo "::error::$REF_NAME is published already"; exit 1 ;; esac
+
+      - name: Lay out what the image is made of
+        env:
+          VERSION: ${{ steps.files.outputs.version }}
+        run: |
+          put() {
+            mkdir -p "image/$2"
+            tar -xzf "dist/porten-$VERSION-$1.tar.gz" -C "image/$2" --strip-components=1 "porten-$VERSION-$1/porten"
+          }
+          put x86_64-unknown-linux-gnu linux/amd64
+          put aarch64-unknown-linux-gnu linux/arm64
+          put armv7-unknown-linux-gnueabihf linux/arm/v7
+          mkdir -p image/owned/run/porten image/owned/data
+          ls -lR image
+
+      - name: Build the image
+        id: image
+        env:
+          VERSION: ${{ steps.files.outputs.version }}
+          COMMIT: ${{ steps.files.outputs.commit }}
+        run: |
+          name=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          echo "name=$name" >>"$GITHUB_OUTPUT"
+          docker buildx create --use >/dev/null
+          set -- --platform linux/amd64,linux/arm64,linux/arm/v7 --file Dockerfile.release \
+            --provenance=false \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$COMMIT" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.licenses=Apache-2.0"
+          if [ "$PUBLISH" = true ]; then
+            echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            docker buildx build "$@" --tag "$name:$VERSION" --push --metadata-file image.json image
+            digest=$(jq -r '."containerimage.digest"' image.json)
+            case "$digest" in sha256:*) ;; *) echo "::error::the image was pushed without a digest"; exit 1 ;; esac
+            echo "digest=$digest" >>"$GITHUB_OUTPUT"
+            echo "pushed $name:$VERSION, $digest"
+          else
+            docker buildx build "$@" --output type=oci,dest=image.tar image
+            ls -l image.tar
+            echo "a rehearsal: built, and not pushed"
+          fi
+
+      - name: Say where the archives came from
+        if: env.PUBLISH == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Say where the image came from
+        if: env.PUBLISH == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+
+      - name: The draft
+        if: env.PUBLISH == 'true'
+        env:
+          VERSION: ${{ steps.files.outputs.version }}
+        run: |
+          # What CHANGELOG.md says under this version is what the release says.
+          awk -v want="## $VERSION" '
+            /^## / { on = ($0 == want || index($0, want " ") == 1) ; next }
+            on' CHANGELOG.md >notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "::error::CHANGELOG.md says nothing under ## $VERSION"; exit 1; }
+          # A draft that an earlier run left is made again. Only a draft:
+          # asked once more, since this is what would take a release away.
+          drafts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$REF_NAME\") | .draft")
+          case "$drafts" in
+            *false*) echo "::error::$REF_NAME is published already"; exit 1 ;;
+            *true*) gh release delete "$REF_NAME" --repo "$GITHUB_REPOSITORY" --yes ;;
+          esac
+          case "$VERSION" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          # shellcheck disable=SC2086 # $pre is a word or none
+          gh release create "$REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag $pre \
+            --title "Porten $VERSION" --notes-file notes.md dist/porten-*.tar.gz dist/SHA256SUMS
+          have=$(gh release view "$REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')
+          [ "$have" = 4 ] || { echo "::error::the draft holds $have files, not 4"; exit 1; }
+
+      # `0.3` and `latest` follow a version only when it is no pre-release
+      # and none higher was released: an older line's fix moves neither
+      # past a newer release. The same goes for which release GitHub shows
+      # as the latest.
+      - name: Move the image's other names
+        id: names
+        if: env.PUBLISH == 'true'
+        env:
+          VERSION: ${{ steps.files.outputs.version }}
+          NAME: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          echo "latest=false" >>"$GITHUB_OUTPUT"
+          case "$VERSION" in *-*) echo "a pre-release: only $NAME:$VERSION"; exit 0 ;; esac
+          released=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName')
+          released=$(printf '%s\n' "$released" | sed 's/^v//')
+          # highest: the highest version of the lines it reads.
+          highest() { grep . | sort -V | tail -n 1; }
+          minor=${VERSION%.*}
+          if [ "$({ printf '%s\n' "$released" | grep "^$minor\." || true; echo "$VERSION"; } | highest)" = "$VERSION" ]; then
+            docker buildx imagetools create --tag "$NAME:$minor" "$NAME@$DIGEST"
+          fi
+          if [ "$({ printf '%s\n' "$released"; echo "$VERSION"; } | highest)" = "$VERSION" ]; then
+            docker buildx imagetools create --tag "$NAME:latest" "$NAME@$DIGEST"
+            echo "latest=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      # Last, and after it nothing that can fail.
+      - name: Publish
+        if: env.PUBLISH == 'true'
+        env:
+          LATEST: ${{ steps.names.outputs.latest }}
+        run: gh release edit "$REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$LATEST"

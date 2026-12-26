@@ -1,0 +1,25 @@
+# The image of a release: the binaries that tools/release-build.sh built,
+# each put on the base for its kind of machine. Nothing is run in it, so an
+# image for another kind of machine is made without emulating one, and holds
+# the very binary that the release's archive does.
+#
+# Built by .github/workflows/release.yml from a directory laid out as
+#
+#   linux/amd64/porten  linux/arm64/porten  linux/arm/v7/porten
+#   owned/run/porten/   owned/data/          (empty, the proxy user's alone)
+#
+# Keep it in step with the Dockerfile, which builds the same image from the
+# source, and with .forgejo/image.sh.
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+ARG TARGETPLATFORM
+COPY ${TARGETPLATFORM}/porten /usr/local/bin/porten
+COPY --chown=61443:61443 --chmod=700 owned/run/porten /run/porten
+COPY --chown=61443:61443 --chmod=700 owned/data /data
+USER 61443:61443
+ENV XDG_DATA_HOME=/data
+WORKDIR /etc/porten
+EXPOSE 8080 8443
+ENTRYPOINT ["/usr/local/bin/porten"]
+CMD ["run", "--config", "/etc/porten/Proxyfile", "--watch"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=1s --retries=3 \
+    CMD ["/usr/local/bin/porten", "ready", "--config", "/etc/porten/Proxyfile"]

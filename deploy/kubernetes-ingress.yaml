@@ -1,0 +1,89 @@
+# What "ingress" needs: the class that Ingresses name, and a service account
+# for the proxy that may read Ingresses, Services and the Secrets that hold
+# certificates. To use it:
+#
+#   1. apply this file (change "namespace: default" below to the proxy's);
+#   2. add "serviceAccountName: porten" to the pod spec in kubernetes.yaml;
+#   3. add "ingress" to the global options of the Proxyfile;
+#   4. give Ingresses "ingressClassName: porten".
+#
+# This lets the proxy read every Secret in the cluster, because an Ingress
+# may name a certificate in any namespace. To serve only some namespaces,
+# write "ingress in <namespace>..." and give the rules of the ClusterRole as
+# a Role and a RoleBinding in each of them instead of the two cluster-wide
+# objects here.
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: porten
+spec:
+  controller: porten/ingress
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: porten
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: porten-ingress
+rules:
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["list", "watch"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["list"]
+  # The pods behind those Services.
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list", "watch"]
+  # The certificates that Ingresses name under "tls".
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+  # Where clients reach the proxy, for "kubectl get ingress" and for tools
+  # that make DNS records.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses/status"]
+    verbs: ["patch"]
+---
+# For the proxy to find its own address: the Services in front of its pod.
+# Not needed with "ingress_address".
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: porten-ingress-self
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: porten-ingress-self
+subjects:
+  - kind: ServiceAccount
+    name: porten
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: porten-ingress-self
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: porten-ingress
+subjects:
+  - kind: ServiceAccount
+    name: porten
+    namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: porten-ingress

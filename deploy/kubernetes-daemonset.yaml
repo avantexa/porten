@@ -1,0 +1,298 @@
+# One proxy on each node, on the node's own network, replaced without
+# cutting anyone: when the DaemonSet changes (a new image, or a change to
+# the pod), Kubernetes starts the new pod beside the old one on the same
+# node. The new proxy takes over the old one's ports and its open
+# WebSockets, and only when it serves is the old pod stopped. See
+# "WebSockets that go to the new proxy" in the README.
+#
+# A config change needs none of this: the proxy reloads it in place.
+#
+# What it needs:
+#
+# - Certificates in "storage kubernetes": apply kubernetes-storage.yaml in
+#   the same namespace first. A pod's own /data would be empty in the new
+#   pod, which would ask for every certificate again.
+# - Pods on the host's network with a directory of the host. Pod Security
+#   allows that at the "privileged" level only, so the namespace is to be
+#   one for the proxy alone, labelled so:
+#     kubectl label namespace <namespace> pod-security.kubernetes.io/enforce=privileged
+#   Whoever may make pods there may be root on the nodes: the same holds
+#   for any proxy on the host's network.
+# - A key that the two pods on a node show each other, in a Secret that
+#   only they mount, made once before the first pod:
+#     kubectl create secret generic porten-handover-key --from-literal=key=$(openssl rand -hex 32)
+#   Another pod of the same user that can see the directory below could
+#   otherwise ask for every client: so without a key, pods hand nothing
+#   over to each other at all. Without the Secret no pod starts.
+# - TLS in the kernel of every node, for WebSockets over TLS to be handed
+#   over: as root, "modprobe tls && echo tls > /etc/modules-load.d/tls.conf".
+#   Without it they are served all the same, and closed a few at a time
+#   over the grace period when the pod is replaced, as without a hand-over.
+#
+# What it does not do: a node that is drained, rebooted or replaced has no
+# new pod beside the old one, and there the WebSockets are closed a few at
+# a time over the grace period. HTTP/2 and HTTP/3 connections are not
+# handed over either; they are finished, or told to go elsewhere.
+#
+# The proxy runs as user 61443, the image's, and is not root: on the host's
+# network it may not listen on ports below 1024. It listens on 8080 and
+# 8443 of each node, and the Service at the end brings 80 and 443 there.
+# The user is the proxy's own, so that no other image's process on the
+# node (65532 is every "nonroot" image's) may listen on its ports beside it
+# or reach its sockets.
+#
+# From an installation that ran as 65532, as Porten's images did until
+# 2026-12: the new pods can neither take over from the old ones, whose user
+# is another, nor listen beside them. For that one rollout, have each node's
+# old pod stopped before its new one starts: apply this with "maxSurge: 0"
+# and "maxUnavailable: 1" below, each node without a proxy while that
+# happens, then apply it again as it is. The first container gives the
+# directory of the node to the new user ("--from" below). "--from" can go
+# once no pod of the old user is left, and a new installation needs none.
+# Back to such an image, the same way, removing /run/porten-node as root
+# on each node once its pod has stopped, never before: the old first
+# container makes it again, and fails until then.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: porten-node
+data:
+  Proxyfile: |
+    {
+        http_port 8080
+        https_port 8443
+        # The Service below brings HTTPS to 443, so redirects must say 443.
+        https_redirect_port 443
+        # On the host's network this would be open to all who reach the
+        # node: so on the node alone. Make it the node's address to scrape
+        # the metrics from elsewhere.
+        admin 127.0.0.1:9180
+        log json
+        # Less than terminationGracePeriodSeconds below.
+        grace_period 60
+        websocket_handover
+        # Only a pod that has this key takes over, or sends commands but
+        # "ready": see "What it needs".
+        handover_key /etc/porten-key/key
+        storage kubernetes
+    }
+
+    # Replace with your own sites.
+    :8080 {
+        reverse_proxy my-app.default.svc.cluster.local:80
+    }
+---
+# For the proxy to read its own pod: how long a stop may take, which it
+# keeps its grace period within.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: porten-node-self
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: porten-node-self
+subjects:
+  - kind: ServiceAccount
+    name: porten
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: porten-node-self
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: porten-node
+spec:
+  selector:
+    matchLabels:
+      app: porten-node
+  # The new pod beside the old one, and the old one stopped when the new
+  # one is ready. The hand-over is between two pods on one node, so one
+  # surge is all it takes; a percentage replaces that many nodes at once.
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  # A new pod counts as up once it has been ready this long, and only then
+  # is the old one stopped and the next node begun. If the new proxy ends
+  # in that time, the old one, which kept its sockets, takes the work back
+  # and stays ready, and the rollout waits at this node, the new pod not
+  # ready, until it is rolled back or forward. Each node takes this long.
+  minReadySeconds: 30
+  template:
+    metadata:
+      labels:
+        app: porten-node
+    spec:
+      serviceAccountName: porten
+      hostNetwork: true
+      # On the host's network a pod asks the node's resolver, which knows
+      # nothing of Services: this has it ask the cluster's.
+      dnsPolicy: ClusterFirstWithHostNet
+      # More than the preStop sleep and grace_period together, or what is
+      # still open then is cut.
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 61443
+        runAsGroup: 61443
+        # The group of the key's file.
+        fsGroup: 61443
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # The directory on the host, which Kubernetes makes as root's, made
+        # the proxy's alone. Root, with the one capability that giving a
+        # directory away takes, and only for this; it leaves a directory
+        # that is someone else's, or a link, alone.
+        - name: sockets
+          image: ghcr.io/avantexa/porten:latest
+          command:
+            - /usr/local/bin/porten
+            - prepare-sockets
+            - /run/porten
+            - --user
+            - "61443:61443"
+            - --from
+            - "65532:65532"
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN"]
+          resources:
+            limits:
+              cpu: 100m
+              memory: 32Mi
+          volumeMounts:
+            - name: sockets
+              mountPath: /run/porten
+      containers:
+        - name: porten
+          image: ghcr.io/avantexa/porten:latest
+          args:
+            - run
+            - --config
+            - /etc/porten/Proxyfile
+            - --watch
+            - --replace
+          env:
+            # Which pod this is: the two proxies on a node tell each other
+            # apart by it, and a proxy gives nothing back to the pod it
+            # took over from. On the host's network the host's name is the
+            # node's, the same for both.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # Part of the name of the sockets' directory, so that another
+            # installation in another namespace does not meet this one.
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          # Asked of the proxy in this pod: a probe of a port on the host's
+          # network is answered by whichever proxy has the port, the old one
+          # too. It says yes once this one serves, and has taken over if
+          # there was one to take over from, and no when it is stopping.
+          # The old pod stays ready after it has handed over, for as long
+          # as the proxy it handed over to serves: the two have the same
+          # address, so the node always has a ready one for the Service.
+          readinessProbe:
+            exec:
+              command:
+                - /usr/local/bin/porten
+                - ready
+                - --config
+                - /etc/porten/Proxyfile
+            periodSeconds: 2
+            timeoutSeconds: 3
+          # A pod whose proxy ended after it had taken over is held: its
+          # probe then says why, which `kubectl describe pod` shows.
+          #
+          # No liveness probe: one of a port would reach the other pod's
+          # proxy as well, and an old pod that has handed over, which
+          # serves nothing and waits to be stopped, would be killed and
+          # started again for nothing.
+          #
+          # A stop with nobody to hand over to, as when the node is drained
+          # for good or shut down: listeners close as soon as SIGTERM
+          # arrives, and waiting first gives a load balancer in front time
+          # to stop sending new connections here. Where a new pod has taken
+          # over, the wait costs nothing: the old one holds nothing then.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          #
+          # No ports either: on the host's network they are the node's, and
+          # a port declared by both pods would keep the new one from being
+          # placed beside the old one.
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: sockets
+              mountPath: /run/porten
+            - name: config
+              mountPath: /etc/porten
+              readOnly: true
+            - name: handover-key
+              mountPath: /etc/porten-key
+              readOnly: true
+            - name: data
+              mountPath: /data
+      volumes:
+        # Where the old and the new proxy on a node meet: their control
+        # socket. One directory for each installation, never shared with
+        # another: change the name with the DaemonSet's.
+        - name: sockets
+          hostPath:
+            path: /run/porten-node
+            type: DirectoryOrCreate
+        - name: config
+          configMap:
+            name: porten-node
+        # Readable by the proxy's group, and nobody else: the proxy will
+        # not use a key that others may read.
+        - name: handover-key
+          secret:
+            secretName: porten-handover-key
+            defaultMode: 0440
+        - name: data
+          emptyDir: {}
+---
+# 80 and 443 to the proxy on the node that a client reaches. "Local" keeps
+# the client's address, and sends a client only to a node whose proxy is
+# ready. The old and the new proxy on a node have the same address and
+# port, so a connection that is handed over goes on as it was.
+apiVersion: v1
+kind: Service
+metadata:
+  name: porten-node
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app: porten-node
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+    - name: https
+      port: 443
+      targetPort: 8443

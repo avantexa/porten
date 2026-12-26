@@ -1,0 +1,67 @@
+name: Benchmark
+
+# Porten next to nginx, Caddy and HAProxy (bench/run.sh), with the image CI
+# built for main: once a day, unless nothing was merged since the last time,
+# and on demand from the Actions page. Fails when a kind of traffic costs
+# Porten clearly more than the last night measured (bench/nightly.py). On
+# Sundays also the image against itself, for what a start alone differs by.
+# About an hour, half an hour more on Sundays, and twice as long on
+# the night after the benchmark itself has changed, when the last night's
+# Porten is measured again; on a machine kept for measuring: a runner with
+# the label `bench`, which runs the job on the machine itself, since the
+# benchmark starts containers of its own.
+#
+# A workflow of its own: the runner is given every job that asks for its
+# label, so one in the CI workflow would keep every push waiting for a
+# machine that is busy for an hour or two at a time, or switched off.
+on:
+  schedule:
+    # 08:00 UTC, the small hours where the lab is.
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+    inputs:
+      again:
+        description: Measure even if this commit was measured last
+        type: boolean
+        default: false
+      twice:
+        description: Also measure the image against itself, as on Sundays
+        type: boolean
+        default: false
+
+env:
+  # The lab Forgejo serves a private CA.
+  GIT_SSL_NO_VERIFY: "1"
+  # The processors of the measuring machine, four for each part.
+  PROXY_CPUS: 0-3
+  BACKEND_CPUS: 4-7
+  LOAD_CPUS: 8-11
+  # Five rounds a night, where a run by hand takes three: the night is held
+  # against the last one by the round that cost least (bench/nightly.py),
+  # and the machine makes roughly one round in ten dearer than it is. All
+  # three rounds of a kind are such once in a thousand times, all five
+  # next to never.
+  ROUNDS: "5"
+
+jobs:
+  benchmark:
+    name: Next to nginx, Caddy and HAProxy
+    runs-on: bench
+    steps:
+      # By hand: the machine has git and need not have the node that the
+      # checkout action is written in.
+      - name: Fetch the commit
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.extraHeader=Authorization: basic $auth" fetch -q --depth 1 \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q "$GITHUB_SHA"
+      - name: Measure
+        env:
+          # Empty when the schedule starts the job.
+          BENCH_AGAIN: ${{ github.event.inputs.again }}
+          BENCH_TWICE: ${{ github.event.inputs.twice }}
+        run: .forgejo/benchmark.sh

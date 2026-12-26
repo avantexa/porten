@@ -1,0 +1,51 @@
+# Changed from Pingora's for Porten: see FORK.md at the top of the repository.
+[package]
+name = "porten-cache"
+version = "0.9.1"
+authors = ["Yuchen Wu <yuchen@cloudflare.com>"]
+license = "Apache-2.0"
+edition = "2021"
+publish = false
+categories = ["asynchronous", "network-programming"]
+keywords = ["async", "http", "cache"]
+description = """
+HTTP caching APIs for Pingora proxy.
+"""
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+[lib]
+name = "porten_cache"
+path = "src/lib.rs"
+
+[dependencies]
+porten-error = { version = "0.9.1", path = "../porten-error" }
+porten-header-serde = { version = "0.9.1", path = "../porten-header-serde" }
+porten-http = { version = "0.9.1", path = "../porten-http" }
+porten-lru = { version = "0.9.1", path = "../porten-lru" }
+porten-timeout = { version = "0.9.1", path = "../porten-timeout" }
+http = { workspace = true }
+indexmap = "1"
+once_cell = { workspace = true }
+regex = "1"
+blake2 = "0.10"
+serde = { version = "1.0", features = ["derive"] }
+rmp-serde = "1.3.0"
+bytes = { workspace = true }
+httpdate = "1.0.2"
+log = { workspace = true }
+async-trait = { workspace = true }
+parking_lot = "0.12"
+rmp = "0.8.14"
+tokio = { workspace = true }
+lru = { workspace = true }
+ahash = { workspace = true }
+hex = "0.4"
+strum = { version = "0.26", features = ["derive"] }
+rand = "0.8"
+arrayvec = "0.7"
+
+[dev-dependencies]
+tokio-test = "0.4"
+tokio = { workspace = true, features = ["fs"] }
+env_logger = "0.11"
+futures = { workspace = true }

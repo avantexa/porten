@@ -1,0 +1,121 @@
+# A minimal deployment: one replica configured by a ConfigMap.
+#
+# The proxy runs with --watch, so editing the ConfigMap reloads it without a
+# restart once the kubelet has synced the volume (up to a minute or so).
+#
+# Automatic certificates are kept in the /data volume, which here does not
+# survive the pod and is not shared between replicas. For certificates that
+# do both, see kubernetes-storage.yaml ("storage kubernetes"). Certificates
+# from cert-manager Secrets can also be mounted and used with
+# "tls <cert> <key>"; rotated files are picked up automatically.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: porten
+data:
+  Proxyfile: |
+    {
+        http_port 8080
+        https_port 8443
+        # The Service below exposes HTTPS on 443, so redirects must say 443.
+        https_redirect_port 443
+        admin :9180
+        log json
+        # With this, raise terminationGracePeriodSeconds below: the kubelet
+        # kills the proxy when that is over, with whatever is still open.
+        grace_period 10
+    }
+
+    # Replace with your own sites.
+    :8080 {
+        reverse_proxy my-app.default.svc.cluster.local:80
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: porten
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: porten
+  template:
+    metadata:
+      labels:
+        app: porten
+    spec:
+      # preStop sleep + grace_period + time for the runtimes to stop. Never
+      # less: WebSockets that are still open when it is over are cut together.
+      # The proxy reads this number of its own pod if it may (`get` on `pods`
+      # in this namespace, for the pod's service account), says at start if
+      # it is less than grace_period, and then closes within it at a stop.
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+        fsGroup: 61443
+      containers:
+        - name: porten
+          image: ghcr.io/avantexa/porten:latest
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: https
+              containerPort: 8443
+            - name: admin
+              containerPort: 9180
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 10
+          lifecycle:
+            # Listeners close as soon as SIGTERM arrives. Waiting first gives
+            # the cluster time to stop sending new connections here.
+            preStop:
+              sleep:
+                seconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/porten
+              readOnly: true
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: config
+          configMap:
+            name: porten
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: porten
+spec:
+  selector:
+    app: porten
+  # Each replica counts rate limits and bans on its own. With this, a client
+  # always reaches the same replica, so a limit of 100/min is 100 and not
+  # 100 per replica. Or have the replicas count together, with "replicas"
+  # in the global options: see kubernetes-storage.yaml.
+  # sessionAffinity: ClientIP
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+    - name: https
+      port: 443
+      targetPort: https

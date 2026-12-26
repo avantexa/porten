@@ -1,0 +1,31 @@
+name: Upstream
+
+# What Pingora has done since Porten took its code over (FORK.md). The
+# crates in crates/ were Pingora's and are kept up by hand: its fixes for
+# security reach its main branch weeks before an advisory names them, as
+# commits like any other. Once a week, and on demand from the Actions page,
+# this lists the commits of its main branch that touch a crate taken here
+# and have no line in FORK.md yet, and fails if there are any. A red run
+# means: read them (tools/upstream.sh patch <sha>), bring here what Porten
+# needs, and give each a line.
+#
+# A workflow of its own, so that Pingora moving does not turn a push red.
+on:
+  schedule:
+    # Mondays at 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  upstream:
+    name: Commits of Pingora's without a line in FORK.md
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          # The lab Forgejo serves a private CA the job container does not
+          # trust. For this step alone: what is fetched from Pingora below
+          # is fetched with its certificate checked.
+          GIT_SSL_NO_VERIFY: "1"
+      - name: List them
+        run: tools/upstream.sh new

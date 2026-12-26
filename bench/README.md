@@ -1,0 +1,99 @@
+# Porten next to nginx, Caddy and HAProxy
+
+`bench/run.sh` builds Porten from this tree, the way the image's is built, and loads it, nginx, Caddy and HAProxy in turn on this machine, in Docker, with the kinds of traffic a proxy in front of a site sees. It needs Docker with six processors and Python 3. A run takes about forty-five minutes, ten of them building Porten; the first one about twenty minutes more, for the load generators and for everything Porten is made of.
+
+```sh
+bench/run.sh
+```
+
+## What is measured
+
+Each proxy does the same work: a site by name, passed on to the same backend over kept connections, with the `X-Forwarded-*` headers added, request bodies passed on as they arrive, answers compressed with gzip for clients that ask, and a JSON line per request on standard output with the same fields. All four serve the same certificate, so their handshakes cost the same kind of signature. Every request carries the headers a browser sends. The configs are in `conf/`.
+
+| Name | Traffic |
+|---|---|
+| `plain` | HTTP/1.1 without TLS, a short answer |
+| `h1` | HTTP/1.1 over TLS, a short answer |
+| `h2` | HTTP/2, a short answer |
+| `h3` | HTTP/3, a short answer |
+| `new` | HTTP/2, a new connection with a full TLS handshake for every request |
+| `page` | HTTP/2, a page of 33 KB of text that the proxy compresses with gzip on the way |
+| `upload` | HTTP/2, a JSON body of 16 KB sent up |
+| `guarded` | The same upload on a site with `protect` and `body on`, where Porten looks through the body for attacks. Only Porten: the others have nothing of the kind without an added module |
+| `ws` | WebSockets over TLS 1.3: a message of 128 bytes to an echo behind the proxy and back |
+
+Each is measured at a steady rate and flat out, which is as many requests as the connections carry: 32 connections for HTTP/1.1, and 16 with ten requests at once on each for HTTP/2 and HTTP/3. `new` has a steady rate only.
+
+For `ws` a request is a message that goes through the proxy to the echo and back. 300 WebSockets are open, at 2,000 messages a second in all, or flat out with each sending its next message as soon as the last came back; the CPU is counted from when all of them are open, so their handshakes are not in it. A third measurement opens 2,000 WebSockets and holds them: what it cost to open one, the handshake and the upgrade included, and how much memory the proxy took for each. h2load does not speak WebSockets, so the load and the echo are a small program of the benchmark's own (`ws/`), made into an image the first time and kept as `porten-bench-ws`. It sends a masked frame as a browser does, without resuming a TLS session, and checks that what comes back is what it sent; the echo sends the bytes back as they came, which none of the proxies looks into.
+
+### The same for each
+
+What a proxy does unless told otherwise differs from one to the next, and some of it costs. Each is told to do the same, as far as it can be:
+
+- **Workers.** Each runs as many as Porten does, one for each processor the proxy is given: nginx as many workers, HAProxy as many threads, and Caddy's Go as many threads running its code at once (`GOMAXPROCS`). The lines at the top of what is printed say how many. Left to its `worker_processes auto`, nginx counts every processor of the machine, in a container too, and runs that many workers on the proxy's few.
+- **The log.** The same fields in every line: the time, the client, the method, the host, the path, the status, the time taken and the upstream. Caddy's own line also carries every header of the request and of the answer, which its config takes out. Porten writes what it has logged in batches, every 50 ms, and has no other way; nginx is set to do the same (`buffer=64k flush=50ms`). Caddy and HAProxy write each line as it comes, and have no other way: a write for every request, which the other two do not pay. HAProxy drops a line rather than wait for standard output to take it, and the last line of what is printed says how many it dropped.
+- **Compression.** gzip is the one way of compressing that all four have, so `page` asks for gzip alone: asked as a browser asks, Porten and Caddy would answer with Zstandard. Porten and Caddy compress at level 5, and nginx is set to 5 (its own is 1). HAProxy compresses with its own library, which has no levels.
+- **Kept connections.** Each keeps as many idle connections to the backend as the load has requests at once (160 streams), so none closes one to open it again. Porten keeps up to 128 for each worker, and nginx is set to the same (`keepalive 128`, from 64), with no end to the requests on one (its own closes one after 1,000). Caddy is set to 512 in one pool for all its threads: its own 32 had it close and open some hundred connections a second, which cost it about a tenth more for a request. HAProxy keeps all of them by itself.
+- **Uploads.** Each passes a body on as it arrives. nginx is set to (`proxy_request_buffering off`): it would otherwise read the whole body first, into a file past 8 KB. The backend reads an upload to its end before it answers, as an app does: a proxy answered before it has passed all of a body on may close its connection to the backend, as nginx does.
+- **HTTP/2.** A stream may send 1 MiB before it waits for the proxy, with Porten and Caddy, and HAProxy is set to the same: its own 16 KB would hold up the last of the 16 KB upload for a round trip. nginx takes 64 KB, more than the upload, and raising it would make nginx hold that much for every stream.
+- **TLS.** The load offers one key exchange, X25519. Over TCP every proxy but Caddy follows the client's order of ciphers, HAProxy because it is told to (it would put AES-256 first), and the load puts AES-128-GCM first, which Caddy's Go chooses by itself; over QUIC HAProxy always chooses, from a list with AES-128-GCM first. So all settle on the same. The `tls` line at the top of what is printed says what they settled on with h2load, and who differed if one did. The WebSocket load offers AES-128-GCM and X25519 alone.
+
+## What it prints
+
+A table for each kind of traffic, with the median of the rounds:
+
+- **CPU µs/request**: processor time the proxy used for one request, in the proxy itself and in the kernel on its behalf. This is the number to compare. It is there for the steady rate and for flat out.
+- **p50 ms** and **p99 ms**: the time half of the requests took at the steady rate, and 99 in 100 of them. For `new` it is the time until the answer began, the handshake included.
+- **requests/s**: how many the proxy answered flat out.
+- **bytes/answer**: what came back over the connection for one request, headers included. For `page` it says how far each proxy compressed: all with gzip, at the same level but each with its own library, and HAProxy's without levels.
+- **MiB**: memory the proxy holds after the load.
+- For `ws`: **CPU µs/message** where the others have a request, **messages/s** flat out, and for the 2,000 held **CPU µs/open**, **KiB/open** (the proxy's own memory, not the kernel's buffers for the sockets) and **MiB** with all of them open.
+
+Above the tables comes what was measured and on what: the image of Porten and its digest, the versions of nginx, Caddy and HAProxy and the OpenSSL of nginx and HAProxy, how many workers each ran, the kernel, the processor, the processors each part had, the load on the machine at the start, and the cipher and key exchange the proxies settled on. nginx, Caddy, HAProxy and the Debian that Porten runs in are taken at a fixed version and build (at the top of `run.sh`), so that their numbers do not move without anyone asking; they are moved on by hand.
+
+Every single run, with the time in the proxy and in the kernel apart, is in `bench/out/results.json`.
+
+## How to read it
+
+- The numbers hold for the machine they were taken on and say nothing about another; what carries over is how the proxies stand to each other.
+- For a short answer, most of the time goes to the kernel moving small packets between containers, which every proxy pays alike.
+- Flat out, a proxy that is quicker in itself also spends less in the kernel for each request, because more of them share a wake-up. The steady rate does not have that effect, and differs more from run to run.
+- The load generator opens its connections anew for every run, so each run has a few handshakes in it. At the rates here they are less than one part in a hundred of the time.
+- One run differs from the next by a few percent. Before believing a small difference, take more rounds (`ROUNDS=10`), and leave the machine alone meanwhile: a build running next to it is enough to spoil a round.
+- Two things are set differently from what a default config has, because the load generator is not a browser: nginx would close a connection after 1,000 requests, which a browser answers with a new one and the load generator does not, so that limit is lifted. And the load generator does not come back with a session it had before, so `new` is the full handshake every time, which is the dearest case.
+
+## What a change did
+
+`BASE` names an image of Porten from before the change, and the run then measures that one and the Porten under test, and nobody else: nginx, Caddy and HAProxy have not changed, and without them a run takes a quarter of an hour.
+
+```sh
+BASE=registry/porten:before IMAGE=registry/porten:after bench/run.sh
+```
+
+The two take turns in every round, each going first in every other one, so a round is a comparison of its own. After the tables comes one line for each kind of traffic: what a request cost before and now, the change (the median of the rounds' changes), and in how many rounds it cost more. A kind of traffic that costs over 5% more, and more in every round, is marked, and the run ends as failed. `LIMIT=3` asks for less. Three rounds find a step of that size and nothing smaller, and there is a catch. A proxy that has been started is quicker or slower than the same binary started another time, by up to 5% either way flat out, and stays so for as long as it runs: of two builds measured twice, the slower of the first time was the quicker of the second. The two in a run are started once, so a difference of that size between them may be the start and not the build. Starting them again and measuring again tells which.
+
+## Every night
+
+CI runs the whole comparison with nginx, Caddy and HAProxy once a day, when something was merged, with the image it built for main (`.forgejo/workflows/benchmark.yml`, `.forgejo/benchmark.sh`). That needs a runner with the label `bench` on a machine with Docker, twelve processors and nothing else to do. What it prints is kept there in `~/porten-bench`, `<day>-<commit>.txt`, with the run's `results.json` next to it as `<day>-<commit>.json`. It does not compare each commit with the one before: that was tried and is a quarter of an hour of the machine for every merge, to find steps that the daily numbers show as well.
+
+Each night is held against the last one measured (`nightly.py`): for every kind of traffic, what a request cost Porten then and now, and the same as a share of what it cost nginx in the same run. What it cost is the round that cost least, of five rounds a night, and not the median that the tables show. The machine has stretches of a few seconds, every two minutes or so under this load, in which it gives a proxy a tenth less: the proxy runs the same instructions and they take longer, in every way that can be seen from inside the machine. A round of ten seconds that meets one costs up to a fifth more, roughly one round in ten does (one in six on the evening it was looked into, one in thirteen over the nights kept before), and none ever costs less for it. With three rounds and their median, two such rounds were enough to mark a night whose Porten had not changed. What the lowest round cannot show is a Porten that is slow in some rounds only: a line under the comparison counts the rounds flat out that cost over 8% more than the lowest of their kind, Porten's beside nginx's. The machine makes some on most nights for both, so the line marks nothing; a Porten with many more of them than nginx, night after night, is what to look for. nginx does not change from night to night, so the share takes out most of what the machine does by itself: over one week a request over HTTP/2 flat out came to cost both of them 8% more, while the share stayed within 5%. A kind is marked when it costs Porten over 8% more both by itself and as a share of nginx's, flat out, and the job then fails. The steady rate is shown and not marked, since one run of it differs from the next by about 10% with nothing changed. A kind that costs as much less is marked too, as news. A change of the benchmark moves the numbers without Porten having changed, so what it is made of (its scripts, its configs, the WebSocket load, and the processors and rounds the workflow sets) is kept beside each night's results as a checksum, `<day>-<commit>.bench`. On the night after a change, the last night's Porten is measured again with the new benchmark (`<day>-<commit>-before.txt`), and the night is held against that: the job takes twice as long that night.
+
+On Sundays the job also measures the image against itself: the same Porten, started twice and measured in turns as `BASE` does (`<day>-<commit>-twice.txt`). What the two differ by is what a start alone makes, the least a step in the nightly numbers has to exceed to say anything, and it is not a failure of the commit. Started by hand from the Actions page, the job can be asked for either: to measure a commit again that was measured already, and to measure the image against itself on another day.
+
+A run waits for another that is under way on the same machine: they share a lock, `/tmp/porten-bench.lock` (`flock`, where there is one). Anything else that would disturb a measurement can hold the same lock, shared: `flock -s /tmp/porten-bench.lock cargo build`.
+
+## Settings
+
+| Variable | Meaning | Unless given |
+|---|---|---|
+| `ROUNDS` | How many times each kind of traffic is put on each proxy | `3` |
+| `SECS` | How long one run lasts | `10` |
+| `ONLY` | The kinds of traffic to measure, by the names above: `ONLY="h2 h3"` | all |
+| `IMAGE` | Measure the Porten of this image, as CI built it, and build none: `IMAGE=registry/porten:tag` | built from this tree |
+| `BASE` | Compare with the Porten of this image, and measure the two alone | nginx, Caddy and HAProxy are measured |
+| `LIMIT` | With `BASE`: the percent more CPU for a request, in every round, at which the run fails | `5` |
+| `ORDINARY` | `ORDINARY=1` builds with `cargo build --release` alone, without the training the image's build has (`tools/optimised-build.sh`): a third of the build, and a proxy that needs a fifth to a quarter more CPU for a request | built as the image's is |
+| `KEEP` | `KEEP=1` leaves the containers running, for a profiler or a look around | cleaned up |
+| `PROXY_CPUS`, `BACKEND_CPUS`, `LOAD_CPUS` | The processors each part gets | `0,1`, `2,3`, `4,5` |
+
+The containers are `pb-porten`, `pb-nginx`, `pb-caddy`, `pb-haproxy`, `pb-backend` and `pb-echo` on the network `porten-bench`. The backend is an nginx that answers by itself, and the echo is the one of `ws/`. The load generator is `h2load` of [nghttp2](https://nghttp2.org), which speaks all three protocols; no image of it with HTTP/3 is published, so the first run builds one from nghttp2's own Dockerfile and keeps it as `porten-bench-h2load`. What a run generates, the certificate among it, is in `bench/out/`.

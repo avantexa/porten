@@ -1,0 +1,20 @@
+[package]
+name = "ws"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# The WebSocket side of the benchmark: the load and the echo behind the
+# proxies (README.md next to this directory). Not part of Porten, and built
+# in a container of its own by bench/run.sh.
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "io-util", "io-std", "macros", "sync"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+
+# A crate of its own, also when it lies inside Porten's tree.
+[workspace]

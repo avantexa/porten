@@ -1,0 +1,100 @@
+# What "gateway" needs: the class that Gateways name, and a service account
+# for the proxy that may read Gateways, HTTPRoutes, Services, their pods and
+# the Secrets that hold certificates, and write the status of the first two.
+# The Gateway API itself must be installed in the cluster. To use it:
+#
+#   1. apply this file (change "namespace: default" below to the proxy's);
+#   2. add "serviceAccountName: porten" to the pod spec in kubernetes.yaml;
+#   3. add "gateway" to the global options of the Proxyfile;
+#   4. give Gateways "gatewayClassName: porten".
+#
+# This lets the proxy read every Secret in the cluster, because a Gateway
+# may name a certificate in any namespace it is in. To serve only some
+# namespaces, write "gateway in <namespace>..." and give the namespaced
+# rules of the ClusterRole as a Role and a RoleBinding in each of them;
+# GatewayClasses are not in a namespace and stay in a ClusterRole.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: porten
+spec:
+  controllerName: porten/gateway
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: porten
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: porten-gateway
+rules:
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gatewayclasses", "gateways", "httproutes", "grpcroutes"]
+    verbs: ["list", "watch"]
+  # What listeners pass on without HTTP: asked for only with `gateway_ports`.
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["tcproutes", "udproutes", "tlsroutes"]
+    verbs: ["list", "watch"]
+  # Each of them is told in its status what became of it.
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources:
+      - gatewayclasses/status
+      - gateways/status
+      - httproutes/status
+      - grpcroutes/status
+      - tcproutes/status
+      - udproutes/status
+      - tlsroutes/status
+    verbs: ["patch"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["list"]
+  # The pods behind those Services.
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list", "watch"]
+  # The certificates that listeners name.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: porten-gateway
+subjects:
+  - kind: ServiceAccount
+    name: porten
+    namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: porten-gateway
+---
+# For the proxy to find its own address: the Services in front of its pod.
+# Not needed with "ingress_address".
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: porten-ingress-self
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: porten-ingress-self
+subjects:
+  - kind: ServiceAccount
+    name: porten
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: porten-ingress-self

@@ -1,0 +1,45 @@
+# Porten in Docker on the host's network, replaced while it runs without a
+# connection being cut: see "Docker" in the README. The config is
+# config/Proxyfile next to this file, with ports from 1024 up.
+#
+#   docker compose up -d       the first time
+#   docker rollout porten      every time after: a new image, a new config
+#
+# docker rollout is a plugin, github.com/wowu/docker-rollout: it starts a
+# second container beside the first, waits until Docker says it is healthy,
+# and then stops the first. `docker compose up -d` stops the old container
+# before it starts the new one: the ports are closed in between, and every
+# WebSocket is cut.
+services:
+  porten:
+    image: ghcr.io/avantexa/porten:latest
+    # --replace: a new proxy takes over from the one that runs, and starts as
+    # usual when none does.
+    command: [run, --config, /etc/porten/Proxyfile, --watch, --replace]
+    # Both containers on the same ports: the new one is given the old one's
+    # listening sockets. No container_name and no ports, or there cannot be
+    # two of the service at once.
+    network_mode: host
+    restart: unless-stopped
+    # How long Docker waits for a stop before it kills what is still open:
+    # more than grace_period in the Proxyfile, which is 10 seconds unless
+    # set. Docker's own is 10 seconds.
+    stop_grace_period: 20s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      # A directory, not the file: an editor that saves by putting a new file
+      # in the old one's place would leave the container with the old one.
+      - ./config:/etc/porten:ro
+      # Where the old and the new proxy meet: the running one's control
+      # socket. A volume that Docker makes here is the proxy user's alone, as
+      # the image's directory is.
+      - sockets:/run/porten
+      # Certificates and the ACME account, kept from one container to the
+      # next.
+      - data:/data
+
+volumes:
+  sockets:
+  data:

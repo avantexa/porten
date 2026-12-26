@@ -1,0 +1,28 @@
+# Global options. The whole block is optional.
+{
+    email admin@example.com
+}
+
+# A public hostname gets HTTPS with an automatic certificate, and HTTP
+# requests are redirected to HTTPS.
+example.com, www.example.com {
+    reverse_proxy localhost:3000
+}
+
+# Routes are chosen by the most specific path, whatever their order.
+api.example.com {
+    reverse_proxy 10.0.0.1:8080 10.0.0.2:8080 {
+        health_check /healthz
+    }
+    reverse_proxy /admin/* localhost:9000
+    file_server /docs/* {
+        root /var/www/docs
+    }
+}
+
+# A bare port serves plain HTTP for any hostname.
+:8080 {
+    file_server {
+        root ./public
+    }
+}

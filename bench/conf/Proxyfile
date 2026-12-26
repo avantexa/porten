@@ -1,0 +1,33 @@
+{
+    http_port 8080
+    https_port 8443
+    http3
+    log json
+}
+
+http://plain.test {
+    reverse_proxy pb-backend:8080
+}
+
+tls.test {
+    tls /etc/bench/cert.pem /etc/bench/key.pem
+    compress
+    reverse_proxy pb-backend:8080
+}
+
+# The same site with requests and their bodies looked at for attacks, which
+# the other two do not do without something added to them.
+guarded.test {
+    tls /etc/bench/cert.pem /etc/bench/key.pem
+    compress
+    protect {
+        body on
+    }
+    reverse_proxy pb-backend:8080
+}
+
+# WebSockets, passed on to an echo (bench/ws).
+ws.test {
+    tls /etc/bench/cert.pem /etc/bench/key.pem
+    reverse_proxy pb-echo:9000
+}

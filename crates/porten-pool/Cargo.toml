@@ -1,0 +1,35 @@
+# Changed from Pingora's for Porten: see FORK.md at the top of the repository.
+[package]
+name = "porten-pool"
+version = "0.9.1"
+authors = ["Yuchen Wu <yuchen@cloudflare.com>"]
+license = "Apache-2.0"
+edition = "2021"
+publish = false
+categories = ["network-programming"]
+keywords = ["async", "pooling", "pingora"]
+description = """
+A connection pool system for connection reuse.
+"""
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+[lib]
+name = "porten_pool"
+path = "src/lib.rs"
+
+[dependencies]
+tokio = { workspace = true, features = ["sync", "io-util"] }
+lru = { workspace = true }
+log = { workspace = true }
+parking_lot = "0.12"
+dashmap = "5"
+crossbeam-queue = "0.3"
+futures = { workspace = true }
+porten-timeout = { version = "0.9.1", path = "../porten-timeout" }
+
+[dev-dependencies]
+tokio-test = "0.4"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tokio_unstable)'] }
+

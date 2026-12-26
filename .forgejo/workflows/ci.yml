@@ -1,0 +1,242 @@
+name: CI
+
+# Every branch push, so a branch is green before it reaches main. The
+# container image is built here too. For main, and on demand from the Actions
+# page, after the tests and only if they pass. For branches named image-* (to
+# try out a change before it is merged, or a change to this workflow) next to
+# the tests, without waiting for them: such an image is for a test bed, and
+# whoever asked for it is waiting.
+#
+# A change is tested once: on its branch. A merge into main whose files are
+# exactly those of the branch commit it brings in, which passed here, is not
+# tested again; only the hand-over with the last release is, which is not
+# among the files, and the image is built after it. When main has moved on
+# in between, the merge makes files of its own, and they are tested. A new
+# stable Rust between the two runs shows its lints on the next branch.
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # The lab Forgejo serves a private CA the job container does not trust.
+  GIT_SSL_NO_VERIFY: "1"
+
+jobs:
+  rust:
+    name: Format, lint and test
+    # The runner's default image for this label (node:24-bookworm) has node,
+    # which JavaScript actions such as checkout and cache need.
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # With its parents, for the step below.
+          fetch-depth: 2
+      # Whether this is a merge into main of files that passed here already:
+      # the files of the merge are those of the branch commit that it brings
+      # in, and this job's last run for that commit passed. Then the steps
+      # below that test the files alone are not taken. Anything else, or an
+      # answer that cannot be had, and they are.
+      - name: Tested on its branch already?
+        id: tested
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          passed=false
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ] &&
+            merged=$(git rev-parse -q --verify 'HEAD^2') &&
+            [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse 'HEAD^2^{tree}')" ]; then
+            # The private CA again, which curl is not told of either.
+            if curl -sfk --max-time 30 -H "Authorization: token $TOKEN" \
+              "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/commits/$merged/status" |
+              node -e '
+                let s = "";
+                process.stdin.on("data", (d) => (s += d)).on("end", () => {
+                  let job;
+                  try {
+                    job = JSON.parse(s).statuses.find((x) => x.context === "CI / Format, lint and test (push)");
+                  } catch {}
+                  process.exit(job && (job.status ?? job.state) === "success" ? 0 : 1);
+                });'; then
+              passed=true
+              echo "The files of $merged, which passed this job on its branch: not tested again."
+            else
+              echo "No passed run of this job is known for $merged, whose files these are: tested here."
+            fi
+          fi
+          echo "passed=$passed" >>"$GITHUB_OUTPUT"
+      # Fully qualified so the runner fetches it from GitHub instead of the
+      # Forgejo actions mirror, which does not carry it.
+      - uses: https://github.com/dtolnay/rust-toolchain@stable
+        id: toolchain
+        with:
+          components: clippy, rustfmt
+      # zlib-ng, which the proxy compresses with, is built with cmake. With zstd
+      # the cache step packs on every core, where gzip has one.
+      - name: Install build tools
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake zstd
+      - name: Cache cargo registry and build output
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          # What one Rust built, the next builds again beside it: a cache
+          # is taken over from one of the same Rust only. It is saved at the
+          # end of the job.
+          key: cargo-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ steps.toolchain.outputs.cachekey }}-
+      - name: Check formatting
+        if: steps.tested.outputs.passed != 'true'
+        run: cargo fmt --all --check
+      # Each crate in vendor/ is the published crate with its patch beside it
+      # and nothing else: made again from both and compared.
+      - name: Check the vendored crates
+        if: steps.tested.outputs.passed != 'true'
+        run: tools/vendor.sh --check
+      - name: Run clippy
+        if: steps.tested.outputs.passed != 'true'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The tests of the hand-over (tests/handover.rs) need TLS in the
+      # kernel, and pass without doing anything where it is not. So a
+      # machine without it does not test what it seems to: the job stops
+      # here. The kernel is the one of the node that the runner's pod is
+      # on, and what it needs is said there once, as root:
+      #   modprobe tls && echo tls > /etc/modules-load.d/tls.conf
+      - name: Check that the kernel does TLS
+        run: |
+          if [ ! -e /proc/net/tls_stat ]; then
+            echo "::error::no TLS in this kernel: the node of this runner needs the module (modprobe tls), or the hand-over is not tested"
+            exit 1
+          fi
+      - name: Run tests
+        if: steps.tested.outputs.passed != 'true'
+        run: cargo test --locked
+      # Once more with `websocket_handover` in the config of every proxy
+      # that the suite starts (tests/common): the same binary, so nothing
+      # is built again.
+      - name: Run tests with WebSockets handed over
+        if: steps.tested.outputs.passed != 'true'
+        run: PORTEN_TEST_HANDOVER=1 cargo test --locked
+      # The tests of the crates in crates/, which were Pingora's (FORK.md):
+      # the HTTP stack below the proxy, tested as Pingora tests it, and built
+      # as the proxy builds it, with rustls. They listen on ports of their
+      # own choosing (6146 and others), use OpenResty as their upstream
+      # (8000, 8443), and some ask one.one.one.one for a page: so they run
+      # here, after the proxy's own tests and not beside them, and need the
+      # Internet. Those of Porten's own changes among them say so by name or
+      # comment.
+      - name: Install OpenResty
+        if: steps.tested.outputs.passed != 'true'
+        run: tools/openresty.sh
+      - name: Run the tests of the crates
+        if: steps.tested.outputs.passed != 'true'
+        # Every crate's tests run, whatever fails: a run that stops at the
+        # first failure hides the others for half an hour each.
+        run: tools/crates-test.sh --no-fail-fast
+      # The next upgrade, and the way back: this build takes over from the
+      # last release and the last release from this build (tests/versions.rs).
+      # The last release is main's image as it is now. The token is for
+      # this step alone, which only reads; the tests do not see it. A change
+      # that is not to hand over with the last release, on purpose, takes
+      # this step out for as long as that release is the last one.
+      - name: Fetch the last release
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: .forgejo/last-release.sh /tmp/last-release
+      - name: Hand over to and from the last release
+        run: PORTEN_LAST_RELEASE=/tmp/last-release/porten cargo test --locked --test versions -- --ignored
+      # A cache is saved once for a key, and then only read: by a job that
+      # built all that the others build, so not by a merge whose files were
+      # tested on their branch, which builds a part.
+      - name: Leave in the cache what the next job can use
+        if: steps.tested.outputs.passed != 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: .forgejo/cache-keep.sh
+      - name: Save the cache
+        if: steps.tested.outputs.passed != 'true' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  image:
+    name: Build and push the image
+    # A job needs every job it names to have succeeded, so nothing is built
+    # or pushed from a commit that fails a check, and `latest` only ever
+    # names a commit that passed. One workflow, because a job cannot wait
+    # for a job of another.
+    needs: rust
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    # A container in the cluster, where there is no Docker daemon to build
+    # with. The job compiles the binary itself and adds it to the base image
+    # as one layer with crane, which only talks to registries.
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: https://github.com/dtolnay/rust-toolchain@stable
+        id: toolchain
+      # zlib-ng, which the proxy compresses with, is built with cmake. With zstd
+      # the cache step packs on every core, where gzip has one.
+      - name: Install build tools
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake zstd
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          # Its own: this job builds twice and runs the training in
+          # between (tools/optimised-build.sh), which leaves other things
+          # to keep than the single build of a trial image does. A cache is
+          # written once for a key, by whichever job gets there first.
+          # Of the same Rust only, as in the job above.
+          key: cargo-optimised-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-optimised-${{ steps.toolchain.outputs.cachekey }}-
+      - name: Build, check and push
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: .forgejo/image.sh
+      # Last: the cache is saved when the job ends, with what this leaves.
+      - name: Leave in the cache what the next job can use
+        run: .forgejo/cache-keep.sh
+
+  trial-image:
+    name: Build and push a trial image
+    # The same image for a branch named image-*, built while the tests run
+    # and not after them. Nothing names it but its commit: `latest` is
+    # main's alone. The steps are those of the job above, as they have to
+    # be written out for each job. The binary is built once, and twice as
+    # main's is for a branch named image-optimised-*: see .forgejo/image.sh.
+    if: startsWith(github.ref, 'refs/heads/image-')
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: https://github.com/dtolnay/rust-toolchain@stable
+        id: toolchain
+      - name: Install build tools
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake zstd
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: cargo-release-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-release-${{ steps.toolchain.outputs.cachekey }}-
+      - name: Build, check and push
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: .forgejo/image.sh
+      # Last: the cache is saved when the job ends, with what this leaves.
+      - name: Leave in the cache what the next job can use
+        run: .forgejo/cache-keep.sh

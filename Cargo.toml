@@ -1,0 +1,151 @@
+[package]
+name = "porten"
+version = "0.1.0"
+edition = "2024"
+description = "A reverse proxy with automatic HTTPS and a config file you can read at a glance"
+license = "Apache-2.0"
+repository = "https://github.com/avantexa/porten"
+
+# The crates in crates/ are what Pingora 0.9.1 was, taken over as Porten's
+# own code (FORK.md says from where, and what has changed since). They are
+# members so that their tests can be run (tools/crates-test.sh); a plain
+# `cargo build` or `cargo test` here is the proxy's alone, as before.
+[workspace]
+members = [".", "crates/*"]
+default-members = ["."]
+
+# What those crates ask the workspace for, as Pingora's workspace had it.
+[workspace.dependencies]
+bstr = "1.12.0"
+tokio = "1"
+async-trait = "0.1.42"
+# 1.10 for a head parsed into room that was not written to first, a
+# response's too.
+httparse = "1.10"
+bytes = "1.0"
+derivative = "2.2.0"
+http = "1"
+log = "0.4"
+futures = "0.3"
+h2 = ">=0.4.16"
+once_cell = "1"
+lru = "0.18.2"
+ahash = ">=0.8.9"
+
+[dependencies]
+smallvec = "1"
+aho-corasick = "1.1.5"
+memchr = "2.8.3"
+arc-swap = "1.9.5"
+async-trait = "0.1.92"
+brotli = "3.5.0"
+bytes = "1.12.1"
+clap = { version = "4.6.7", features = ["derive"] }
+fastrand = "2.5.0"
+h2 = "0.4.20"
+http = "1.5.0"
+httpdate = "1.0.3"
+humantime = "2.4.0"
+libc = "0.2.191"
+instant-acme = { version = "0.8.5", default-features = false, features = ["ring", "hyper-rustls", "rcgen"] }
+log = { version = "0.4.35", features = ["kv"] }
+mime_guess = "2.0.5"
+nix = { version = "0.31.3", default-features = false, features = ["fs", "hostname", "process", "resource", "signal", "socket", "user"] }
+# What was Pingora 0.9.1, now Porten's own code in crates/ (see FORK.md).
+porten-base = { path = "crates/porten-base" }
+rcgen = { version = "0.14.10", features = ["x509-parser"] }
+signal-hook = { version = "0.3", default-features = false }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+regex = "1.13.1"
+serde = "1.0.230"
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tokio-rustls = { version = "0.26.6", default-features = false }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "fs", "time", "sync", "io-util", "net"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+x509-parser = "0.18.1"
+# The version that Pingora reads certificates with, and panics where it
+# cannot: what it is given is read with it first.
+x509-parser-pingora = { package = "x509-parser", version = "0.16.0" }
+# Keys that pass through this process on their way to the kernel are wiped.
+zeroize = "1"
+zstd = "0.14.4"
+time = "0.3"
+bcrypt = "0.19.3"
+base64 = "0.22"
+ring = "0.17"
+h3 = "0.0.9"
+h3-quinn = "0.0.12"
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+quinn-proto = { version = "0.11.19", default-features = false }
+# runtime_detection: the gzip checksum (crc32fast) asks the processor what it
+# can do and uses its carry-less multiply. Without the feature it is the
+# table one, several times slower.
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-ng", "runtime_detection"] }
+# The answers of an HTTP/3 connection followed until they have arrived.
+# Built already, as part of what h3-quinn uses.
+futures-util = "0.3.34"
+socket2 = { version = "0.6.5", features = ["all"] }
+# The lock of Pingora's table of listening sockets, which is handed one.
+parking_lot = "0.12.5"
+# Sockets sent to another process, and who is at the other end of one.
+rustix = { version = "1.1.6", features = ["fs", "net"] }
+# DNS messages: queries to the nameservers of a zone, to see that a record
+# has reached them, and signed updates (RFC 2136) for `acme_dns rfc2136`.
+hickory-proto = { version = "0.26.4", default-features = false, features = ["std", "dnssec-ring"] }
+
+# Crates with additions that they do not have (see tools/vendor.sh): for h3
+# a DATA frame of no length read past, for h3-quinn a way to wait until a
+# client has all of an answer. The copies in vendor/ are made by that script
+# from the published crates and the patches beside them.
+[patch.crates-io]
+h3 = { path = "vendor/h3" }
+h3-quinn = { path = "vendor/h3-quinn" }
+# quinn's 0.11 branch at 71e4f567, not yet released: quinn-proto reads a
+# run of PADDING bytes as one frame, where 0.11.19 read each byte as a frame
+# of its own, and clients (curl, ngtcp2) pad what they send to ~1,200 bytes
+# (quinn #3005, #3105). Measured on the bench VM with the endpoint's turns of
+# two: p50 at 2,000 HTTP/3 requests a second 398 to 365 µs, CPU of a
+# request on one connection 184 to 172 µs. Back to crates.io once
+# quinn-proto 0.11.20 is out, its line above then asking for 0.11.20.
+# What is built is in ~/.cargo/git/checkouts/quinn-*/71e4f56/, not in
+# cargo's registry.
+quinn = { git = "https://github.com/quinn-rs/quinn", rev = "71e4f567f7c52c4671d59fbd8efc68fb2b9d2030" }
+quinn-proto = { git = "https://github.com/quinn-rs/quinn", rev = "71e4f567f7c52c4671d59fbd8efc68fb2b9d2030" }
+quinn-udp = { git = "https://github.com/quinn-rs/quinn", rev = "71e4f567f7c52c4671d59fbd8efc68fb2b9d2030" }
+
+# A few calls need `unsafe`, each marked where it is (src/memory.rs,
+# src/takeover.rs, the kernel's TLS in src/tunnel.rs): any other does not
+# compile.
+[lints.rust]
+unsafe_code = "deny"
+
+[dev-dependencies]
+prost = "0.14"
+rcgen = "0.14.10"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tempfile = "3.27.0"
+# `test-util` is the clock that a test can run ahead: the waits of minutes
+# in a hand-over are tested as they are, without the minutes.
+tokio = { version = "1.54.1", features = ["process", "test-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = "0.30.0"
+tonic = { version = "0.14", features = ["tls-ring"] }
+tonic-prost = "0.14"
+
+# The proxy is CPU-bound per request, so spend build time on it: whole-program
+# optimisation instead of the defaults tuned for fast builds.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# For seeing that a change works, in a fraction of the time the release
+# build takes: `cargo build --profile quick`. Not for measuring: without the
+# whole program optimised as one, timings differ from the release build's
+# and from one build to the next.
+[profile.quick]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true

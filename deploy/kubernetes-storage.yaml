@@ -1,0 +1,61 @@
+# What "storage kubernetes" needs: a service account for the proxy that may
+# keep Secrets and Leases in its own namespace.
+#
+# With it, certificates, the ACME account and pending ACME challenges live in
+# Secrets instead of the /data volume, so several replicas share them and a
+# restart loses nothing. To use it:
+#
+#   1. apply this file in the proxy's namespace;
+#   2. add "serviceAccountName: porten" to the pod spec in kubernetes.yaml;
+#   3. add "storage kubernetes" to the global options of the Proxyfile.
+#
+# The Role lets the proxy read every Secret in its namespace, because the
+# API cannot limit that to names that do not exist yet. Give the proxy a
+# namespace of its own.
+#
+# The same storage is what lets replicas count and ban together: each
+# publishes its certificate there and takes the others for replicas by
+# theirs. For that, add "replicas 9181 porten-replicas" to the global
+# options as well, the port 9181 to the container's ports, and this Service,
+# through which the replicas find each other:
+#
+#   apiVersion: v1
+#   kind: Service
+#   metadata:
+#     name: porten-replicas
+#   spec:
+#     clusterIP: None
+#     publishNotReadyAddresses: true
+#     selector:
+#       app: porten
+#     ports:
+#       - port: 9181
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: porten
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: porten-storage
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "patch"]
+  # Locks, so that only one replica orders a given certificate.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: porten-storage
+subjects:
+  - kind: ServiceAccount
+    name: porten
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: porten-storage

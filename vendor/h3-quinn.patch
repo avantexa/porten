@@ -1,0 +1,23 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -508,6 +508,20 @@
+             stream,
+             writing: None,
+         }
++    }
++
++    /// Completes when the peer has acknowledged all the data of this
++    /// stream, once it is finished, or when the peer stops it: what
++    /// [`quinn::SendStream::stopped`] says of the stream this sends on.
++    ///
++    /// A finished stream's data may still be on its way when its last
++    /// write returns, and closing the connection then abandons it. A
++    /// server that closes its connections gracefully waits for this first.
++    pub fn stopped(
++        &self,
++    ) -> impl Future<Output = Result<Option<VarInt>, quinn::StoppedError>> + Send + Sync + 'static
++    {
++        self.stream.stopped()
+     }
+ }
+ 

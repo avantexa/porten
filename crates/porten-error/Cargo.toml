@@ -1,0 +1,18 @@
+# Changed from Pingora's for Porten: see FORK.md at the top of the repository.
+[package]
+name = "porten-error"
+version = "0.9.1"
+authors = ["Yuchen Wu <yuchen@cloudflare.com>"]
+license = "Apache-2.0"
+edition = "2021"
+publish = false
+categories = ["rust-patterns"]
+keywords = ["error", "error-handling", "pingora"]
+description = """
+Error types and error handling APIs for Pingora.
+"""
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+[lib]
+name = "porten_error"
+path = "src/lib.rs"

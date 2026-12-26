@@ -1,0 +1,89 @@
+# Changed from Pingora's for Porten: see FORK.md at the top of the repository.
+[package]
+name = "porten-core"
+version = "0.9.1"
+authors = ["Yuchen Wu <yuchen@cloudflare.com>"]
+license = "Apache-2.0"
+edition = "2021"
+publish = false
+categories = ["asynchronous", "network-programming"]
+keywords = ["async", "http", "network", "pingora"]
+exclude = ["tests/*"]
+description = """
+Pingora's APIs and traits for the core network protocols.
+"""
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+name = "porten_core"
+path = "src/lib.rs"
+
+[dependencies]
+porten-runtime = { version = "0.9.1", path = "../porten-runtime" }
+porten-pool = { version = "0.9.1", path = "../porten-pool" }
+porten-error = { version = "0.9.1", path = "../porten-error" }
+porten-timeout = { version = "0.9.1", path = "../porten-timeout" }
+porten-http = { version = "0.9.1", path = "../porten-http" }
+porten-rustls = { version = "0.9.1", path = "../porten-rustls" }
+bstr = { workspace = true }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "signal"] }
+futures = { workspace = true }
+async-trait = { workspace = true }
+httparse = { workspace = true }
+arrayvec = "0.7"
+smallvec = "1"
+memchr = "2"
+bytes = { workspace = true }
+http = { workspace = true }
+log = { workspace = true }
+h2 = { workspace = true }
+derivative.workspace = true
+once_cell = { workspace = true }
+strum = "0.26.2"
+strum_macros = "0.26.2"
+libc = "0.2.70"
+regex = "1"
+parking_lot = { version = "0.12", features = ["arc_lock"] }
+socket2 = { version = ">=0.4, <1.0.0", features = ["all"] }
+# Porten: runtime_detection, for the fast gzip checksum. Pingora's workspace
+# had it by chance, from pingora-ketama's dependency on crc32fast.
+flate2 = { version = "1.1.11", features = ["zlib-ng", "runtime_detection"], default-features = false }
+sfv = "0.10.4"
+rand = "0.8"
+ahash = { workspace = true }
+unicase = "2"
+brotli = "3"
+tokio-test = "0.4"
+zstd = "0.14.3"
+httpdate = "1"
+x509-parser = "0.16.0"
+ouroboros = "0.18.4"
+daggy = "0.8"
+
+[target.'cfg(unix)'.dependencies]
+flurry = "0.5"
+nix = { version = "~0.31.1", features = ["socket", "net", "fs", "uio"] }
+
+[dev-dependencies]
+h2 = { workspace = true, features = ["unstable"] }
+tokio-stream = { version = "0.1", features = ["full"] }
+env_logger = "0.11"
+reqwest = { version = "0.12", features = [
+    "rustls-tls",
+    "http2",
+], default-features = false }
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "http2"] }
+http-body-util = "0.1"
+rstest = "0.23.0"
+# Only used for types in tests; the crypto provider arrives through
+# porten-rustls, so no provider feature is selected here.
+rustls = { version = "0.23", default-features = false, features = [
+    "logging",
+    "std",
+    "tls12",
+] }
+
+[target.'cfg(unix)'.dev-dependencies]
+hyperlocal = "0.9"

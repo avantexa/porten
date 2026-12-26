@@ -1,0 +1,22 @@
+--- a/src/connection.rs
++++ b/src/connection.rs
+@@ -849,7 +849,18 @@
+         &mut self,
+         cx: &mut Context<'_>,
+     ) -> Poll<Result<Option<impl Buf>, StreamError>> {
+-        if !self.stream.has_data() {
++        // A DATA frame of no length says nothing, and ends nothing: the next
++        // frame is read, where the end of the body would be said as soon
++        // as one came. A run of them gives others a turn, as the frames
++        // that are ignored do, rather than hold the thread while a client
++        // sends nothing but those.
++        let mut empty = 0;
++        while !self.stream.has_data() {
++            if empty == 64 {
++                cx.waker().wake_by_ref();
++                return Poll::Pending;
++            }
++            empty += 1;
+             match ready!(self.stream.poll_next(cx)) {
+                 Err(frame_stream_error) => {
+                     return Poll::Ready(Err(

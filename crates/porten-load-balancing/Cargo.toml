@@ -1,0 +1,33 @@
+# Changed from Pingora's for Porten: see FORK.md at the top of the repository.
+[package]
+name = "porten-load-balancing"
+version = "0.9.1"
+authors = ["Yuchen Wu <yuchen@cloudflare.com>"]
+license = "Apache-2.0"
+edition = "2021"
+publish = false
+categories = ["network-programming"]
+keywords = ["proxy", "pingora"]
+description = """
+Common load balancing features for Pingora proxy.
+"""
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+[lib]
+name = "porten_load_balancing"
+path = "src/lib.rs"
+
+[dependencies]
+async-trait = { workspace = true }
+porten-http = { version = "0.9.1", path = "../porten-http" }
+porten-error = { version = "0.9.1", path = "../porten-error" }
+porten-core = { version = "0.9.1", path = "../porten-core" }
+porten-runtime = { version = "0.9.1", path = "../porten-runtime" }
+arc-swap = "1"
+fnv = "1"
+rand = "0.8"
+tokio = { workspace = true }
+futures = { workspace = true }
+log = { workspace = true }
+http = { workspace = true }
+derivative.workspace = true
