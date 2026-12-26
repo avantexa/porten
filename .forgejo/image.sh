@@ -43,8 +43,12 @@ echo "== smoke test"
 
 # --insecure because the registry's certificate is from the lab CA.
 echo "== assemble and push"
-mkdir -p layer/usr/local/bin layer/run/porten layer/data
+mkdir -p layer/usr/local/bin layer/usr/share/doc/porten layer/run/porten layer/data
 install -m 0755 $binary layer/usr/local/bin/porten
+# The licence, and those of what is built into the binary.
+install -m 0644 LICENSE THIRD-PARTY-LICENSES layer/usr/share/doc/porten/
+install -m 0644 "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" \
+    layer/usr/share/doc/porten/THIRD-PARTY-LICENSES-RUST.html
 tar -C layer --owner=0 --group=0 --numeric-owner -cf layer.tar usr
 # The proxy user's alone, as in the Dockerfile.
 chmod 0700 layer/run/porten layer/data

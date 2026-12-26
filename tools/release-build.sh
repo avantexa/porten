@@ -14,8 +14,9 @@
 #       trains, in a container of Debian 12: the binary needs glibc 2.36.
 #
 # What is left in the directory is porten-<version>-<target>.tar.gz: the
-# binary, the licence and the README. The version is Cargo.toml's, and the
-# binary says it with the commit it was built from (`porten --version`).
+# binary, the licence, the README, and the licences of what is built into the
+# binary. The version is Cargo.toml's, and the binary says it with the commit
+# it was built from (`porten --version`).
 #
 # It needs Docker and nothing else: the compilers and Rust are fetched into
 # the container, which is given a copy of the tree as git has it at HEAD,
@@ -145,9 +146,12 @@ if [ "$how" = trained ]; then
 fi
 
 echo "== pack"
-cp LICENSE README.md "$name/"
+cp LICENSE README.md THIRD-PARTY-LICENSES "$name/"
+# Those of Rust's standard library, which is in the binary too: as the
+# toolchain has them that built it.
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$name/THIRD-PARTY-LICENSES-RUST.html"
+chmod 0644 "$name"/*
 chmod 0755 "$name/porten"
-chmod 0644 "$name/LICENSE" "$name/README.md"
 # The same bytes whenever and wherever it is packed.
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -cf "$name.tar" "$name"
 gzip -9 -n "$name.tar"

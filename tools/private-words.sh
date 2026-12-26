@@ -11,7 +11,10 @@
 # since it put in, though a later one took it out again: a push publishes
 # each of them. And what they say, who they say made them, and the name of
 # the branch that is checked out. Not looked through: what git takes for
-# binary, and Cargo.lock.
+# binary, and Cargo.lock. In THIRD-PARTY-LICENSES one thing is passed over,
+# the "@gmail[.]com" of an address: licences name their authors with theirs,
+# and a list may well have that word for an address of one's own. What stands
+# before it is looked through.
 #
 # The words are extended regular expressions, one a line, in
 # $PORTEN_PRIVATE_WORDS or ~/.config/porten/private-words: they are kept out
@@ -50,7 +53,8 @@ shown=$(mktemp)
 at=$(mktemp)
 objects=$(mktemp)
 blobs=$(mktemp)
-trap 'rm -f "$list" "$said" "$shown" "$at" "$objects" "$blobs"' EXIT
+less=$(mktemp)
+trap 'rm -f "$list" "$said" "$shown" "$at" "$objects" "$blobs" "$less"' EXIT
 which_lines() {
     # -a: a zero byte anywhere in it, and GNU grep takes all of it for
     # binary, prints no line and is content. Its answer is what counts.
@@ -97,6 +101,15 @@ look_in_blobs() {
         echo "private-words: the files of $commit were read two ways" >&2
         exit 2
     }
+    # The two lists have the same lines in the same places. Zero bytes are made
+    # spaces first: the Mac's awk takes one for the end of the line.
+    tr '\000' ' ' <"$said" >"$less"
+    awk '
+        FILENAME == ARGV[1] { if (substr($0, index($0, " ") + 1) == "THIRD-PARTY-LICENSES") theirs[$1] = 1; next }
+        FILENAME == ARGV[2] { if (substr($0, 1, index($0, ":") - 1) in theirs) at[FNR] = 1; next }
+        FNR in at { gsub(/@[Gg][Mm][Aa][Ii][Ll][.][Cc][Oo][Mm]/, "@") }
+        { print }
+    ' "$blobs" "$shown" "$less" >"$said"
     which_lines
     [ -s "$at" ] || return 0
     awk -v what="$1" '

@@ -101,6 +101,11 @@ jobs:
       - name: Check the vendored crates
         if: steps.tested.outputs.passed != 'true'
         run: tools/vendor.sh --check
+      # What a change to Cargo.lock brings is in THIRD-PARTY-LICENSES too, which
+      # goes out with every binary.
+      - name: Check the licences of what is built in
+        if: steps.tested.outputs.passed != 'true'
+        run: tools/third-party-licenses.py --check
       - name: Run clippy
         if: steps.tested.outputs.passed != 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings

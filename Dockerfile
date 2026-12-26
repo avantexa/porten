@@ -27,9 +27,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     fi
 # Two directories for the image below, which has no shell to make them.
 RUN mkdir -p /owned/run/porten /owned/data
+# The licences of Rust's standard library, which is in the binary.
+RUN cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /THIRD-PARTY-LICENSES-RUST.html
 
 # glibc, CA certificates and a non-root user; no shell.
 FROM gcr.io/distroless/cc-debian12:nonroot
+# The licence, and those of what is built into the binary.
+COPY LICENSE THIRD-PARTY-LICENSES /usr/share/doc/porten/
+COPY --from=build /THIRD-PARTY-LICENSES-RUST.html /usr/share/doc/porten/
 COPY --from=build /porten /usr/local/bin/porten
 # The proxy user's alone, and so is a volume that Docker or Podman makes
 # there, which starts as the directory of the image is. In /run/porten two
