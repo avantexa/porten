@@ -17,9 +17,17 @@
 //! than what was taken, which is shown too. A text is cut at a length.
 //!
 //! Every worker counts for itself, under a lock that only it takes but for
-//! one moment a second, when what it counted is gathered; a request waits
-//! for no other. What is gathered is kept by ten seconds and by the minute,
-//! and a view adds up as many of those as it is asked for.
+//! one moment a second, when what it counted is taken from it; a request
+//! waits for no other. What is gathered is kept by ten seconds and by the
+//! minute, and a view adds up as many of those as it is asked for.
+//!
+//! This is done for every request there is, so a request is counted by as
+//! little as it can be: its network follows from its client and its folder
+//! from its path. Those are counted from the rows of the clients and the
+//! paths, when a row leaves its list or the list is gathered. It comes to
+//! the same as if each request had been counted by them while their own
+//! lists have room, and else holds as every count does: it is too low by no
+//! more than is said.
 //!
 //! It is one proxy's view: a replica is not asked for its own. And it is
 //! told over the control socket only, to who may reload the proxy: it says
@@ -68,6 +76,14 @@ struct Counts {
 }
 
 impl Counts {
+    /// With what was taken from the count: all since it is on the list.
+    fn whole(&self) -> Counts {
+        Counts {
+            hits: self.seen,
+            ..*self
+        }
+    }
+
     fn add(&mut self, other: &Counts) {
         self.hits += other.hits;
         self.seen += other.seen;
@@ -100,32 +116,36 @@ impl<K> Default for Summary<K> {
 }
 
 impl<K: Hash + Eq> Summary<K> {
-    fn count(&mut self, key: K, one: &Counts) {
+    /// Counts a value, and says which left the list for it.
+    fn count(&mut self, key: K, one: &Counts) -> Vec<(K, Counts)> {
         self.counted += one.hits;
         self.rows.entry(key).or_default().add(one);
-        self.make_room();
+        self.make_room()
     }
 
     /// Where the list is full, takes the count of the middle value from
-    /// all, and drops those left with nothing: half of them or more.
-    fn make_room(&mut self) {
+    /// all, and drops those left with nothing, which it returns: half of
+    /// them or more.
+    fn make_room(&mut self) -> Vec<(K, Counts)> {
+        let mut gone = Vec::new();
         while self.rows.len() >= FULL {
             let mut hits: Vec<u64> = self.rows.values().map(|counts| counts.hits).collect();
             let middle = hits.len() / 2;
             let taken = *hits.select_nth_unstable(middle).1;
             self.floor += taken;
-            self.rows.retain(|_, counts| {
+            gone.extend(self.rows.extract_if(|_, counts| {
                 counts.hits = counts.hits.saturating_sub(taken);
-                counts.hits > 0
-            });
+                counts.hits == 0
+            }));
         }
+        gone
     }
 
     /// Moves all that was counted here into `into`.
-    fn pour(&mut self, into: &mut Summary<K>) {
-        into.floor += std::mem::take(&mut self.floor);
-        into.counted += std::mem::take(&mut self.counted);
-        for (key, counts) in self.rows.drain() {
+    fn pour(self, into: &mut Summary<K>) {
+        into.floor += self.floor;
+        into.counted += self.counted;
+        for (key, counts) in self.rows {
             into.rows.entry(key).or_default().add(&counts);
         }
         into.make_room();
@@ -146,13 +166,16 @@ impl<K: Hash + Eq + Clone> Summary<K> {
 
 impl Summary<Box<str>> {
     /// As `count`, for a text: one that is on the list is copied nowhere.
-    fn count_text(&mut self, key: &str, one: &Counts) {
+    fn count_text(&mut self, key: &str, one: &Counts) -> Vec<(Box<str>, Counts)> {
         self.counted += one.hits;
         match self.rows.get_mut(key) {
-            Some(counts) => counts.add(one),
+            Some(counts) => {
+                counts.add(one);
+                Vec::new()
+            }
             None => {
                 self.rows.insert(key.into(), *one);
-                self.make_room();
+                self.make_room()
             }
         }
     }
@@ -226,8 +249,36 @@ struct Tables {
 }
 
 impl Tables {
-    fn pour(&mut self, into: &mut Tables) {
-        into.all.add(&std::mem::take(&mut self.all));
+    /// Counts what follows from a client: the network it is in and, of
+    /// IPv4, the operator and the country. `counts` are those of its row.
+    fn follow_client(&mut self, client: IpAddr, counts: &Counts) {
+        let counts = counts.whole();
+        self.subnet.count(crate::security::subnet(client), &counts);
+        if client.is_ipv4() {
+            self.count_place(client, &counts);
+        }
+    }
+
+    /// Counts what follows from a path as it was counted by: its folder,
+    /// where that is not hidden.
+    fn follow_path(&mut self, path: &str, counts: &Counts) {
+        if !hides_folder(path) {
+            self.folder.count_text(folder(path), &counts.whole());
+        }
+    }
+
+    fn count_place(&mut self, address: IpAddr, counts: &Counts) {
+        let found = crate::geo::find(address);
+        if let Some(asn) = found.asn {
+            self.asn.count(asn, counts);
+        }
+        if let Some(country) = found.country {
+            self.country.count(country, counts);
+        }
+    }
+
+    fn pour(self, into: &mut Tables) {
+        into.all.add(&self.all);
         self.client.pour(&mut into.client);
         self.subnet.pour(&mut into.subnet);
         self.fingerprint.pour(&mut into.fingerprint);
@@ -301,56 +352,94 @@ pub struct Seen<'a> {
     pub bytes: u64,
 }
 
+/// What a thread counted since it was last gathered. What follows from a
+/// client or a path that is on its list still is not in the tables yet, but
+/// for what the row does not say: see `count`.
+#[derive(Default)]
+struct Fresh {
+    tables: Tables,
+    /// Where a text that is cut is written. It stays with the thread, so
+    /// that only the first asks for memory.
+    scratch: String,
+}
+
 /// Every thread's counts, for `gather` to take.
-static THREADS: Mutex<Vec<Weak<Mutex<Tables>>>> = Mutex::new(Vec::new());
+static THREADS: Mutex<Vec<Weak<Mutex<Fresh>>>> = Mutex::new(Vec::new());
 
 thread_local! {
     /// What this thread counted since it was last gathered.
-    static HERE: Arc<Mutex<Tables>> = {
-        let tables = Arc::new(Mutex::new(Tables::default()));
-        lock(&THREADS).push(Arc::downgrade(&tables));
-        tables
+    static HERE: Arc<Mutex<Fresh>> = {
+        let fresh = Arc::new(Mutex::new(Fresh::default()));
+        lock(&THREADS).push(Arc::downgrade(&fresh));
+        fresh
     };
 }
 
 /// Counts a request that is over.
 pub fn record(seen: &Seen) {
     // Gone with its thread: nothing is asked for on it any more.
-    let _ = HERE.try_with(|here| count(&mut lock(here), seen));
+    let _ = HERE.try_with(|here| lock(here).count(seen));
 }
 
-fn count(tables: &mut Tables, seen: &Seen) {
-    let refused = !seen.theirs && matches!(seen.status, 401 | 403 | 429 | 503);
-    let one = Counts {
-        hits: 1,
-        seen: 1,
-        errors: u64::from(seen.status >= 500 && !refused),
-        refused: u64::from(refused),
-        bytes: seen.bytes,
-    };
-    tables.all.add(&one);
-    if let Some(client) = seen.client {
-        tables.client.count(crate::security::subject(client), &one);
-        tables.subnet.count(crate::security::subnet(client), &one);
-        let found = crate::geo::find(client);
-        if let Some(asn) = found.asn {
-            tables.asn.count(asn, &one);
+impl Fresh {
+    fn count(&mut self, seen: &Seen) {
+        let Fresh { tables, scratch } = self;
+        let refused = !seen.theirs && matches!(seen.status, 401 | 403 | 429 | 503);
+        let one = Counts {
+            hits: 1,
+            seen: 1,
+            errors: u64::from(seen.status >= 500 && !refused),
+            refused: u64::from(refused),
+            bytes: seen.bytes,
+        };
+        tables.all.add(&one);
+        if let Some(address) = seen.client {
+            let client = crate::security::subject(address);
+            for (gone, counts) in tables.client.count(client, &one) {
+                tables.follow_client(gone, &counts);
+            }
+            // A client of IPv6 is a network, and a database may know a
+            // part of it: each address is looked up itself.
+            if client.is_ipv6() {
+                tables.count_place(address, &one);
+            }
         }
-        if let Some(country) = found.country {
-            tables.country.count(country, &one);
+        if let Some(print) = seen.fingerprint {
+            tables.fingerprint.count(print, &one);
+        }
+        tables.host.count_text(cut_to(seen.host, scratch), &one);
+        let path = cut_to(seen.path, scratch);
+        let hidden = hides_folder(path);
+        for (gone, counts) in tables.path.count_text(path, &one) {
+            tables.follow_path(&gone, &counts);
+        }
+        if hidden {
+            let folder = cut_to(folder(seen.path), scratch);
+            tables.folder.count_text(folder, &one);
+        }
+        let agent = seen.agent.unwrap_or("-");
+        tables.agent.count_text(cut_to(agent, scratch), &one);
+    }
+
+    /// What was counted, which begins anew.
+    fn take(&mut self) -> Fresh {
+        Fresh {
+            tables: std::mem::take(&mut self.tables),
+            scratch: String::new(),
         }
     }
-    if let Some(print) = seen.fingerprint {
-        tables.fingerprint.count(print, &one);
+
+    /// Moves all that was counted here into `into`, with what follows from
+    /// the clients and the paths that are on their lists still.
+    fn pour(self, into: &mut Tables) {
+        for (client, counts) in &self.tables.client.rows {
+            into.follow_client(*client, counts);
+        }
+        for (path, counts) in &self.tables.path.rows {
+            into.follow_path(path, counts);
+        }
+        self.tables.pour(into);
     }
-    let mut cut = String::new();
-    tables.host.count_text(cut_to(seen.host, &mut cut), &one);
-    tables
-        .folder
-        .count_text(cut_to(folder(seen.path), &mut cut), &one);
-    tables.path.count_text(cut_to(seen.path, &mut cut), &one);
-    let agent = seen.agent.unwrap_or("-");
-    tables.agent.count_text(cut_to(agent, &mut cut), &one);
 }
 
 /// The first part of a path, with the slash that ends it: `/` for what is
@@ -361,6 +450,12 @@ fn folder(path: &str) -> &str {
         Some(end) => &path[..path.len() - rest.len() + end + 1],
         None => "/",
     }
+}
+
+/// Whether a path as it is counted by may have been cut before its first
+/// part ended: what its folder is, only the whole path says.
+fn hides_folder(path: &str) -> bool {
+    was_cut(path) && folder(path) == "/"
 }
 
 /// `text` as it is counted by: its beginning and a mark, written to
@@ -457,9 +552,12 @@ pub fn gather() {
 
 fn gather_at(at: u64) {
     let mut counted = Tables::default();
-    lock(&THREADS).retain(|tables| match tables.upgrade() {
-        Some(tables) => {
-            lock(&tables).pour(&mut counted);
+    lock(&THREADS).retain(|fresh| match fresh.upgrade() {
+        Some(fresh) => {
+            // Taken whole and added up after: its thread waits no longer
+            // than the taking lasts, however long the lists are.
+            let taken = lock(&fresh).take();
+            taken.pour(&mut counted);
             true
         }
         None => false,
@@ -819,6 +917,14 @@ mod tests {
         }
     }
 
+    /// What one thread counted, gathered.
+    fn gathered(count: impl FnOnce(&mut Fresh)) -> Tables {
+        let (mut fresh, mut tables) = (Fresh::default(), Tables::default());
+        count(&mut fresh);
+        fresh.pour(&mut tables);
+        tables
+    }
+
     /// A value that many requests have stays on its list whatever else is
     /// sent, the list stays short, and its count is the true one or below
     /// it by no more than is said.
@@ -846,18 +952,16 @@ mod tests {
     }
 
     /// What two workers counted is one count, as if one had counted it all,
-    /// and what a worker counted is taken from it.
+    /// what follows from its clients and paths included.
     #[test]
     fn what_the_workers_counted_is_added_up() {
         let (mut first, mut second, mut all) =
-            (Tables::default(), Tables::default(), Tables::default());
-        count(&mut first, &seen("203.0.113.7", "/a", "tool", 200));
-        count(&mut first, &seen("203.0.113.9", "/a", "tool", 502));
-        count(&mut second, &seen("203.0.113.7", "/b", "browser", 429));
+            (Fresh::default(), Fresh::default(), Tables::default());
+        first.count(&seen("203.0.113.7", "/a", "tool", 200));
+        first.count(&seen("203.0.113.9", "/a", "tool", 502));
+        second.count(&seen("203.0.113.7", "/b", "browser", 429));
         first.pour(&mut all);
         second.pour(&mut all);
-        assert_eq!(first.all, Counts::default());
-        assert!(first.client.rows.is_empty() && first.path.rows.is_empty());
         let expected = Counts {
             hits: 3,
             seen: 3,
@@ -868,6 +972,7 @@ mod tests {
         assert_eq!(all.all, expected);
         assert_eq!(all.subnet.rows.len(), 1);
         assert_eq!(all.subnet.rows.values().next(), Some(&expected));
+        assert_eq!(all.folder.rows["/"], expected);
         let client: IpAddr = "203.0.113.7".parse().unwrap();
         assert_eq!(all.client.rows[&client].hits, 2);
         assert_eq!(all.client.rows[&client].refused, 1);
@@ -887,12 +992,11 @@ mod tests {
     #[test]
     fn refused_is_what_the_proxy_said_itself() {
         let counted = |status: u16, theirs: bool| {
-            let mut tables = Tables::default();
             let seen = Seen {
                 theirs,
                 ..seen("203.0.113.7", "/", "x", status)
             };
-            count(&mut tables, &seen);
+            let tables = gathered(|fresh| fresh.count(&seen));
             (tables.all.errors, tables.all.refused)
         };
         assert_eq!(counted(200, true), (0, 0));
@@ -914,8 +1018,9 @@ mod tests {
     fn full_lists_added_up_are_a_list_that_says_what_it_left_out() {
         let list = |from: u32, often: u32| {
             let mut list = Summary::<u32>::default();
-            (from..from + 400).for_each(|key| list.count(key, &one()));
-            (0..often).for_each(|_| list.count(9999, &one()));
+            for key in (from..from + 400).chain((0..often).map(|_| 9999)) {
+                list.count(key, &one());
+            }
             list
         };
         let check = |sum: &Summary<u32>| {
@@ -928,10 +1033,9 @@ mod tests {
         assert_eq!((sum.floor, other.floor), (0, 0));
         sum.add(&other);
         check(&sum);
-        let (mut sum, mut other) = (list(0, 1000), list(1000, 500));
+        let (mut sum, other) = (list(0, 1000), list(1000, 500));
         other.pour(&mut sum);
         check(&sum);
-        assert!(other.rows.is_empty() && other.counted == 0);
     }
 
     /// A value that is asked for more often than before says how many
@@ -942,16 +1046,18 @@ mod tests {
         let mut kept = Kept::default();
         // Five minutes: a visitor every second, a crawler every ten.
         for second in 0..300u64 {
-            let mut tables = Tables::default();
-            count(&mut tables, &seen("198.51.100.4", "/", "browser", 200));
-            if second % 10 == 0 {
-                count(&mut tables, &seen("192.0.2.1", "/feed", "crawler", 200));
-            }
+            let tables = gathered(|fresh| {
+                fresh.count(&seen("198.51.100.4", "/", "browser", 200));
+                if second % 10 == 0 {
+                    fresh.count(&seen("192.0.2.1", "/feed", "crawler", 200));
+                }
+            });
             kept.keep(second * 1000, &tables);
         }
         // Then the crawler asks forty times in a second.
-        let mut tables = Tables::default();
-        (0..40).for_each(|_| count(&mut tables, &seen("192.0.2.1", "/feed", "crawler", 200)));
+        let tables = gathered(|fresh| {
+            (0..40).for_each(|_| fresh.count(&seen("192.0.2.1", "/feed", "crawler", 200)));
+        });
         kept.keep(301_000, &tables);
         // The view is of 12 s, with 41 of its requests: 3.42 a second. The
         // 290 s before had 29: one in ten seconds.
@@ -971,13 +1077,14 @@ mod tests {
         // Every request has a `User-Agent` here, and each is on the list.
         assert!(!report.contains("(unknown)") && !report.contains("(others)"));
         // By what only some requests have, the rest are said to have none.
-        let mut tables = Tables::default();
         let without = Seen {
             fingerprint: None,
             ..seen("192.0.2.1", "/", "x", 200)
         };
-        count(&mut tables, &without);
-        count(&mut tables, &seen("192.0.2.1", "/", "x", 200));
+        let tables = gathered(|fresh| {
+            fresh.count(&without);
+            fresh.count(&seen("192.0.2.1", "/", "x", 200));
+        });
         let mut kept = Kept::default();
         kept.keep(1000, &tables);
         let report = report_at("fingerprint 1m 5 json", 2000, &kept).unwrap();
@@ -1021,12 +1128,99 @@ mod tests {
         let cut = cut_to(&wide, &mut scratch).to_string();
         assert_eq!(cut, format!("{}{CUT_MARK}", "a".repeat(CUT - 1)));
         // Two that differ only beyond the cut are one.
-        let mut tables = Tables::default();
-        for n in 0..5 {
-            let path = format!("/{}{n}", "p".repeat(CUT));
-            count(&mut tables, &seen("203.0.113.7", &path, "x", 200));
-        }
+        let tables = gathered(|fresh| {
+            for n in 0..5 {
+                let path = format!("/{}{n}", "p".repeat(CUT));
+                fresh.count(&seen("203.0.113.7", &path, "x", 200));
+            }
+        });
         assert_eq!(tables.path.rows.len(), 1);
+    }
+
+    /// What follows from clients and paths comes to what it is when every
+    /// request is counted by it, to the last byte: with many more of them
+    /// than their lists hold, so that rows go and come back, with paths
+    /// that are cut within their first part, and with networks of IPv6 that
+    /// a database knows a part of.
+    #[test]
+    fn what_follows_from_clients_and_paths_is_as_if_counted_itself() {
+        crate::geo::tests::in_use();
+        let long = "p".repeat(CUT);
+        let mut fresh = Fresh::default();
+        let (mut subnets, mut folders) = (HashMap::new(), HashMap::new());
+        let (mut asns, mut countries) = (HashMap::new(), HashMap::new());
+        let mut most = (0, 0);
+        for n in 0..20_000u32 {
+            // Two that ask often, among thousands that do once or a few times.
+            let [a, b] = [(n * 7 % 11) as u8, (n * 13 % 251) as u8];
+            let client: IpAddr = match n % 10 {
+                0 => [192, 0, 2, b].into(),
+                1 => [198, 51, 100 + a % 3, b].into(),
+                // One client, written in two ways.
+                2 if n % 20 == 2 => [203, 0, 113, 7].into(),
+                2 => "::ffff:203.0.113.7".parse().unwrap(),
+                // Of one client, the half that is known and the other.
+                3 => format!("2001:db8:2:0:{:x}::{b:x}", n % 4 * 0x4000)
+                    .parse()
+                    .unwrap(),
+                4 => format!("2001:db8:1:{b:x}::{a:x}").parse().unwrap(),
+                _ => [10, a, (n * 17 % 23) as u8, b].into(),
+            };
+            let path = match n % 8 {
+                0 => "/".to_string(),
+                // The same as they are counted by, and of two folders.
+                1 => format!("/{long}{}/x", n % 3),
+                2 => format!("/{long}{}", n % 3),
+                3 => format!("/{}é/{n}", "w".repeat(CUT - 3 + n as usize % 3)),
+                // Whole, and with an end as one that was cut has it.
+                4 => format!("/{}{CUT_MARK}", "e".repeat(CUT - 7 + n as usize / 8 % 4)),
+                5 => format!("/deep/{n}/{long}"),
+                _ => format!("/f{}/{n}", n % 40),
+            };
+            let request = Seen {
+                client: Some(client),
+                theirs: n % 3 == 0,
+                bytes: u64::from(n),
+                ..seen("192.0.2.1", &path, "x", [200, 429, 502][n as usize % 3])
+            };
+            fresh.count(&request);
+            most.0 = most.0.max(fresh.tables.client.rows.len());
+            most.1 = most.1.max(fresh.tables.path.rows.len());
+            let mut alone = Fresh::default();
+            alone.count(&request);
+            let one = alone.tables.all;
+            let add = |to: &mut HashMap<String, Counts>, key: String| {
+                to.entry(key).or_default().add(&one);
+            };
+            let client = crate::client::canonical(client);
+            let subnet = crate::security::subnet(client);
+            add(&mut subnets, network(subnet, 24, 48));
+            add(
+                &mut folders,
+                cut_to(folder(&path), &mut String::new()).into(),
+            );
+            let found = crate::geo::find(client);
+            (found.asn.iter()).for_each(|asn| add(&mut asns, asn.to_string()));
+            (found.country.iter())
+                .for_each(|country| add(&mut countries, crate::geo::written(*country)));
+        }
+        assert!(fresh.tables.client.floor > 0 && fresh.tables.path.floor > 0);
+        assert!(most.0 < FULL && most.1 < FULL, "{most:?}");
+        let mut tables = Tables::default();
+        fresh.pour(&mut tables);
+        for (by, expected) in [
+            (By::Subnet, subnets),
+            (By::Folder, folders),
+            (By::Asn, asns),
+            (By::Country, countries),
+        ] {
+            let (rows, floor, counted) = tables.shown(by);
+            assert_eq!(floor, 0, "{by:?}");
+            assert!(expected.len() > 1, "{by:?}");
+            let requests: u64 = expected.values().map(|counts| counts.hits).sum();
+            assert_eq!(counted, requests, "{by:?}");
+            assert_eq!(rows.into_iter().collect::<HashMap<_, _>>(), expected);
+        }
     }
 
     /// A view is of the pieces of time it is asked for, and says how long
@@ -1035,10 +1229,11 @@ mod tests {
     fn a_view_is_of_the_time_it_is_asked_for() {
         let mut kept = Kept::default();
         let at = |at: u64, requests: usize, kept: &mut Kept| {
-            let mut tables = Tables::default();
-            for _ in 0..requests {
-                count(&mut tables, &seen("203.0.113.7", "/", "x", 200));
-            }
+            let tables = gathered(|fresh| {
+                for _ in 0..requests {
+                    fresh.count(&seen("203.0.113.7", "/", "x", 200));
+                }
+            });
             kept.keep(at, &tables);
         };
         at(5_000, 10, &mut kept);
@@ -1078,20 +1273,22 @@ mod tests {
         let mut kept = Kept::default();
         // Five minutes of visitors, a request every second.
         for second in 0..300u64 {
-            let mut tables = Tables::default();
-            count(&mut tables, &seen("198.51.100.4", "/", "browser", 200));
+            let tables = gathered(|fresh| {
+                fresh.count(&seen("198.51.100.4", "/", "browser", 200));
+            });
             kept.keep(second * 1000, &tables);
         }
         // Then a flood: from many addresses of one network, at one part of
         // the site, each path asked for once, most of it refused.
-        let mut tables = Tables::default();
-        for n in 0..200u32 {
-            let client = format!("203.0.113.{}", n % 250);
-            let path = format!("/search/{n}\u{7}");
-            let status = if n % 4 == 0 { 200 } else { 429 };
-            count(&mut tables, &seen(&client, &path, "tool/1.0", status));
-        }
-        count(&mut tables, &seen("198.51.100.4", "/", "browser", 200));
+        let tables = gathered(|fresh| {
+            for n in 0..200u32 {
+                let client = format!("203.0.113.{}", n % 250);
+                let path = format!("/search/{n}\u{7}");
+                let status = if n % 4 == 0 { 200 } else { 429 };
+                fresh.count(&seen(&client, &path, "tool/1.0", status));
+            }
+            fresh.count(&seen("198.51.100.4", "/", "browser", 200));
+        });
         kept.keep(301_000, &tables);
 
         let report = report_at("all 10s 3 text", 302_000, &kept).unwrap();
@@ -1185,7 +1382,7 @@ mod tests {
     #[test]
     #[ignore]
     fn what_a_request_costs() {
-        let mut tables = Tables::default();
+        let mut fresh = Fresh::default();
         let agents = [
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             "curl/8.7.1",
@@ -1209,12 +1406,12 @@ mod tests {
                 theirs: true,
                 bytes: 5000,
             };
-            count(&mut tables, &seen);
+            fresh.count(&seen);
         }
         let each = began.elapsed().as_nanos() / u128::from(rounds);
         println!(
             "counting a request: {each} ns ({} clients kept)",
-            tables.client.rows.len()
+            fresh.tables.client.rows.len()
         );
         // With a new path and a new address each time, as a flood has it.
         let began = Instant::now();
@@ -1230,12 +1427,12 @@ mod tests {
                 theirs: false,
                 bytes: 0,
             };
-            count(&mut tables, &seen);
+            fresh.count(&seen);
         }
         let each = began.elapsed().as_nanos() / u128::from(rounds);
         println!(
             "counting a request of a flood: {each} ns ({} paths kept)",
-            tables.path.rows.len()
+            fresh.tables.path.rows.len()
         );
     }
 
