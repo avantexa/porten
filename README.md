@@ -2226,6 +2226,8 @@ bench/run.sh        # Porten next to nginx, Caddy and HAProxy under the same loa
 
 The integration tests use the `openssl` command to inspect served certificates.
 
+How to report a bug, and how a change gets in, is in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 The image's binary is built with profile-guided optimisation, as a release's are for x86-64 and 64-bit ARM; the one for 32-bit ARM is not, since no machine that builds a release can run it. A first build counts what it does while `tests/train.rs` sends it every kind of traffic a proxy sees, and the second is compiled with those counts, which makes a request cost a fifth to a quarter less CPU. Only what the training does counts as worth being fast: when a kind of traffic that matters is added to the proxy, add it there too. `cargo build --release` builds the same proxy without this, and so does `docker build --build-arg OPTIMISED=no .`.
 
 ## Security
