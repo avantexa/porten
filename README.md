@@ -67,6 +67,8 @@ gh attestation verify oci://ghcr.io/avantexa/porten:0.1.0 --repo avantexa/porten
 
 `SHA256SUMS` beside the archives says what each one's checksum is (`sha256sum -c SHA256SUMS --ignore-missing`): that a download arrived whole, not where it came from. `porten --version` says the version and the commit the binary was built from.
 
+The licences of what is built into the binary are in `THIRD-PARTY-LICENSES`, and those of Rust's standard library in `THIRD-PARTY-LICENSES-RUST.html`: beside the binary in each archive, and in `/usr/share/doc/porten` in the image.
+
 ## Commands
 
 | Command | What it does |

@@ -6,12 +6,14 @@
 # Built by .github/workflows/release.yml from a directory laid out as
 #
 #   linux/amd64/porten  linux/arm64/porten  linux/arm/v7/porten
+#   linux/amd64/doc/    linux/arm64/doc/    linux/arm/v7/doc/   (the licences)
 #   owned/run/porten/   owned/data/          (empty, the proxy user's alone)
 #
 # Keep it in step with the Dockerfile, which builds the same image from the
 # source, and with .forgejo/image.sh.
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 ARG TARGETPLATFORM
+COPY ${TARGETPLATFORM}/doc /usr/share/doc/porten
 COPY ${TARGETPLATFORM}/porten /usr/local/bin/porten
 COPY --chown=61443:61443 --chmod=700 owned/run/porten /run/porten
 COPY --chown=61443:61443 --chmod=700 owned/data /data

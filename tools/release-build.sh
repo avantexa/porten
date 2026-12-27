@@ -14,8 +14,9 @@
 #       trains, in a container of Debian 12: the binary needs glibc 2.36.
 #
 # What is left in the directory is porten-<version>-<target>.tar.gz: the
-# binary, the licence and the README. The version is Cargo.toml's, and the
-# binary says it with the commit it was built from (`porten --version`).
+# binary, the licence, the README, and the licences of what is built into the
+# binary. The version is Cargo.toml's, and the binary says it with the commit
+# it was built from (`porten --version`).
 #
 # It needs Docker and nothing else: the compilers and Rust are fetched into
 # the container, which is given a copy of the tree as git has it at HEAD,
@@ -82,9 +83,11 @@ how=$3
 name=porten-$RELEASE_VERSION-$target
 
 echo "== what the build needs"
+# git is for cargo, which fetches with it what Cargo.toml takes from a git
+# repository, and is to stop doing that by itself.
 if [ "$how" = trained ]; then
     floor=2.28
-    dnf install -y -q gcc gcc-c++ make cmake perl binutils findutils tar gzip >/dev/null
+    dnf install -y -q gcc gcc-c++ make cmake perl binutils findutils git tar gzip >/dev/null
 else
     floor=2.36
     # Debian names its compilers by its own word for the machine, and the
@@ -97,7 +100,7 @@ else
     esac
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
-    apt-get install -y -qq --no-install-recommends ca-certificates curl cmake make binutils \
+    apt-get install -y -qq --no-install-recommends ca-certificates curl git cmake make binutils \
         gcc g++ libc6-dev "gcc-$package" "g++-$package" >/dev/null
     # What cargo and the crates that build C look for.
     upper=$(echo "$target" | tr 'a-z-' 'A-Z_')
@@ -143,9 +146,12 @@ if [ "$how" = trained ]; then
 fi
 
 echo "== pack"
-cp LICENSE README.md "$name/"
+cp LICENSE README.md THIRD-PARTY-LICENSES "$name/"
+# Those of Rust's standard library, which is in the binary too: as the
+# toolchain has them that built it.
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$name/THIRD-PARTY-LICENSES-RUST.html"
+chmod 0644 "$name"/*
 chmod 0755 "$name/porten"
-chmod 0644 "$name/LICENSE" "$name/README.md"
 # The same bytes whenever and wherever it is packed.
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -cf "$name.tar" "$name"
 gzip -9 -n "$name.tar"
