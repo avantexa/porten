@@ -171,7 +171,9 @@ measure() {
         python3 "$here/measure.py" "$rounds" "$secs" "$out" "$@"
 }
 # Against a Porten from before, the two are measured and nobody else: the
-# others have not changed. Both run the config of this tree.
+# others have not changed. Both run the config of this tree. Every round
+# starts the proxies again (measure.py), with what they were started with
+# here.
 if [ -n "${BASE:-}" ]; then
     start_porten pb-porten-before "$out" /target/porten-before
     measure pb-porten-before pb-porten
@@ -195,15 +197,6 @@ start pb-haproxy "$proxy_cpus" \
     -v "$out/cert.pem":/etc/bench/cert.pem:ro -v "$out/key.pem":/etc/bench/key.pem:ro \
     -v "$out/haproxy.cfg":/usr/local/etc/haproxy/haproxy.cfg:ro "$haproxy"
 
+# The last line of what this prints is HAProxy's own count of the threads
+# it ran and of the lines of its log that it dropped.
 measure pb-porten pb-nginx pb-caddy pb-haproxy
-
-# HAProxy drops a line of its log, and counts it, rather than wait for
-# standard output to take it: a line dropped is work it did not do.
-info=$(docker exec pb-haproxy bash -c 'exec 3<>/dev/tcp/127.0.0.1/9999; echo "show info" >&3; cat <&3') || true
-threads=$(echo "$info" | sed -n 's/^Nbthread: //p') dropped=$(echo "$info" | sed -n 's/^DroppedLogs: //p')
-echo
-if [ -n "$threads" ] && [ -n "$dropped" ]; then
-    echo "haproxy ran $threads threads, and dropped $dropped lines of its log"
-else
-    echo "haproxy did not say how many threads it ran and how many lines of its log it dropped"
-fi

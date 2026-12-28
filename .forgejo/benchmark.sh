@@ -6,9 +6,9 @@
 # again after it if the benchmark has changed since. The job fails when a
 # kind of traffic costs clearly more than it did.
 #
-# On Sundays it also measures the image against itself, started twice: what
-# a Porten that did not change differs by from one start to the next, which
-# is the least a step in the nightly numbers has to exceed to say anything.
+# On Sundays it also measures the image against itself: what a Porten that
+# did not change differs by from one measurement to the next, which is the
+# least a step in the nightly numbers has to exceed to say anything.
 #
 # What is printed is also kept on the machine, in ~/porten-bench, a file a
 # run, and every run's results.json next to it, for the next night to be
@@ -118,7 +118,7 @@ fi
 if [ -n "$twice" ]; then
     file=$(named -twice)
     {
-        echo "$now, against itself: the same image started twice and measured in turns"
+        echo "$now, against itself: the same image twice, measured in turns"
         # Ends as failed when the two differ by over 5% in every round,
         # which is a finding here and not a fault of the commit.
         BASE=$IMAGE:$now IMAGE=$IMAGE:$now "$repo/bench/run.sh" || true
