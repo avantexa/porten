@@ -11,7 +11,11 @@ in a week of nights, a request flat out over HTTP/2 cost both of them 8%
 more at the end than at the start, and the share stayed within 5%.
 
 What a request cost is the lowest of the night's rounds, not their median,
-which is what the tables of the run show. The machine has stretches of a
+which is what the tables of the run show. Every round starts the proxies
+again (measure.py), so it is also the lowest of as many starts, which
+differs less from night to night than one start does: by 2% with five
+rounds, where one start differs from the next by 4 to 5%. The machine has
+stretches of a
 few seconds in which it gives a proxy less: a round that meets one costs a
 tenth or a fifth more with nothing else changed, in user time mostly, and
 no round ever costs less for it. With three rounds, two that met one made
@@ -21,9 +25,10 @@ The lowest round is one that met none, unless every round did. It does not
 see a Porten that is slow in some rounds and not in others. For that, a
 line under the comparison counts the rounds flat out that cost over
 `percent` more than the lowest of their kind, Porten's beside nginx's:
-the machine makes some on most nights, for both, and a Porten that is
-slow now and then would have many more of them than nginx, night after
-night. It marks nothing.
+the machine and the starts make some every night, for both, 15 to 40%
+of the rounds in three runs of one Porten, and a Porten that is slow now
+and then would have many more of them than nginx, night after night. It
+marks nothing.
 
 A kind is marked when Porten costs over `percent` more (8 unless given),
 both by itself and as a share of nginx, flat out: at a steady rate a run

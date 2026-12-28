@@ -4,7 +4,8 @@ name: Benchmark
 # built for main: once a day, unless nothing was merged since the last time,
 # and on demand from the Actions page. Fails when a kind of traffic costs
 # Porten clearly more than the last night measured (bench/nightly.py). On
-# Sundays also the image against itself, for what a start alone differs by.
+# Sundays also the image against itself, for what two measurements of one
+# Porten differ by.
 # About an hour, half an hour more on Sundays, and twice as long on
 # the night after the benchmark itself has changed, when the last night's
 # Porten is measured again; on a machine kept for measuring: a runner with
@@ -40,7 +41,9 @@ env:
   # against the last one by the round that cost least (bench/nightly.py),
   # and the machine makes roughly one round in ten dearer than it is. All
   # three rounds of a kind are such once in a thousand times, all five
-  # next to never.
+  # next to never. Every round starts the proxies again, so the night is
+  # also the lowest of five starts, which differ among themselves by more
+  # than the rounds of one start do.
   ROUNDS: "5"
 
 jobs:

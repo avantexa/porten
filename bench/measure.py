@@ -9,7 +9,9 @@ directory with the body to upload. BENCH_ONLY, if set, names the kinds of
 traffic to measure, by the first word of each line below.
 
 Every kind of traffic is put on every proxy in every round, so that whatever
-else the machine does in the meantime is shared between them:
+else the machine does in the meantime is shared between them. Every round
+has a start of the proxies of its own: the first the one they were given
+to this program with, each later one a new one (see `start_again`):
 
   plain     HTTP/1.1 without TLS, a short answer
   h1        HTTP/1.1 over TLS, a short answer
@@ -33,6 +35,7 @@ it received for an answer; and the memory the container holds at the end.
 """
 
 import collections
+import concurrent.futures
 import json
 import os
 import re
@@ -242,36 +245,81 @@ def load(proxy, kind, how, seconds):
     }
 
 
-def wait_for(proxies, kinds):
-    """Returns once every proxy answers every kind of traffic asked of it,
-    and says what cipher and key exchange each settled on with h2load."""
+HAPROXY = "pb-haproxy"
+
+
+def haproxy_says():
+    """How many threads HAProxy runs and how many lines of its log it has
+    dropped since it started, as it says itself; None for what it does not say.
+
+    It drops a line, and counts it, rather than wait for standard output to
+    take it: a line dropped is work it did not do."""
+    info = run("docker", "exec", HAPROXY, "bash", "-c",
+               'exec 3<>/dev/tcp/127.0.0.1/9999; echo "show info" >&3; cat <&3')
+    number = lambda name: next((int(n) for n in re.findall(rf"^{name}: (\d+)\s*$", info, re.M)), None)
+    return number("Nbthread"), number("DroppedLogs")
+
+
+def start_again(proxies):
+    """Stops every proxy and starts it again, as it was started the first time.
+
+    A proxy that has been started is quicker or slower than the same binary
+    started another time, and stays so for as long as it runs: over 24
+    starts of one Porten, a request flat out cost up to 8% less than their
+    mean and up to 12% more. Measured through one start, a proxy is that
+    start, and two of one Porten differed by 6.6% in every round. So each
+    round has a start of its own, and what a start alone does comes and
+    goes with the rounds like the rest of what chance does.
+
+    A first load after a start costs what a later one does: flat out, the
+    first round of three nights cost Porten and nginx within 2% of the
+    rounds after it, more as often as less."""
+    done = subprocess.run(["docker", "restart", *proxies], capture_output=True, text=True)
+    if done.returncode:
+        sys.exit(f"the proxies could not be started again:\n{(done.stdout + done.stderr)[-600:]}")
+
+
+def answers(proxy, kinds):
+    """Returns once this proxy answers every kind of traffic asked of it,
+    with the cipher and key exchange it settled on with h2load for each."""
     settled = {}
-    for proxy in proxies:
-        for kind in kinds:
-            if not takes(kind, proxy):
-                continue
-            for _ in range(60):
-                if kind.protocol == "ws":
-                    tool = ws_tool(proxy, kind, "once", WS_SIZE)
-                    answer = tool.communicate()[0]
-                    if tool.returncode == 0:
-                        break
-                else:
-                    answer = h2load(proxy, kind, "once", 0)
-                    if "status codes: 1 2xx" in answer:
-                        cipher = re.search(r"Cipher: (\S+)", answer)
-                        # h2load says it so when it is built on BoringSSL or
-                        # AWS-LC, as here, and the other way on OpenSSL.
-                        group = re.search(r"(?:Negotiated Group|Server Temp Key): (\S+)", answer)
-                        if cipher:
-                            settled[proxy, kind.key] = f"{cipher.group(1)}, {group.group(1) if group else 'key exchange not said'}"
-                        break
-                time.sleep(0.5)
+    for kind in kinds:
+        if not takes(kind, proxy):
+            continue
+        for _ in range(60):
+            if kind.protocol == "ws":
+                tool = ws_tool(proxy, kind, "once", WS_SIZE)
+                answer = tool.communicate()[0]
+                if tool.returncode == 0:
+                    break
             else:
-                sys.exit(f"{proxy} does not answer \"{kind.title}\"; the load generator says:\n{answer[-600:]}")
+                answer = h2load(proxy, kind, "once", 0)
+                if "status codes: 1 2xx" in answer:
+                    cipher = re.search(r"Cipher: (\S+)", answer)
+                    # h2load says it so when it is built on BoringSSL or
+                    # AWS-LC, as here, and the other way on OpenSSL.
+                    group = re.search(r"(?:Negotiated Group|Server Temp Key): (\S+)", answer)
+                    if cipher:
+                        settled[proxy, kind.key] = f"{cipher.group(1)}, {group.group(1) if group else 'key exchange not said'}"
+                    break
+            time.sleep(0.5)
+        else:
+            sys.exit(f"{proxy} does not answer \"{kind.title}\"; the load generator says:\n{answer[-600:]}")
+    return settled
+
+
+def wait_for(proxies, kinds, say=True):
+    """Returns once every proxy answers every kind of traffic asked of it,
+    and says what cipher and key exchange each settled on with h2load,
+    unless `say` is false. The proxies are asked at the same time: nothing
+    is measured meanwhile, and one after the other they take a minute."""
+    settled = {}
+    with concurrent.futures.ThreadPoolExecutor(len(proxies)) as pool:
+        for found in pool.map(lambda proxy: answers(proxy, kinds), proxies):
+            settled.update(found)
     # The same for all, or it is said where it differs: a handshake and every
     # byte after it cost a proxy less with some ciphers than with others.
-    if settled:
+    if settled and say:
         usual = collections.Counter(settled.values()).most_common(1)[0][0]
         odd = [f"{proxy.removeprefix('pb-')} over {key}: {way}" for (proxy, key), way in settled.items() if way != usual]
         print(f"tls        {usual}" + (f"; but {'; '.join(odd)}" if odd else ", with every proxy"), flush=True)
@@ -328,7 +376,14 @@ def main():
     kinds = [kind for kind in KINDS if not only or kind.key in only]
     wait_for(proxies, kinds)
     results = collections.defaultdict(list)
+    # What HAProxy said before each time it was stopped, and at the end.
+    haproxy = []
     for turn in range(rounds):
+        if turn:
+            if HAPROXY in proxies:
+                haproxy.append(haproxy_says())
+            start_again(proxies)
+            wait_for(proxies, kinds, say=False)
         for kind in kinds:
             for how in ["steady"] + (["flat"] if kind.flat else []) + (["held"] if kind.protocol == "ws" else []):
                 # Who goes first changes with the round, so that being first
@@ -342,6 +397,13 @@ def main():
         json.dump([r for runs in results.values() for r in runs], file, indent=1)
     for kind in kinds:
         table(kind, proxies, results, rounds)
+    if HAPROXY in proxies:
+        haproxy.append(haproxy_says())
+        print()
+        if all(count is not None for start in haproxy for count in start):
+            print(f"haproxy ran {haproxy[-1][0]} threads, and dropped {sum(dropped for _, dropped in haproxy)} lines of its log")
+        else:
+            print("haproxy did not say how many threads it ran and how many lines of its log it dropped")
 
 
 main()

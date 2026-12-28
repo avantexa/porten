@@ -4,15 +4,16 @@
 Usage: compare.py <results.json> <the one before> <the one now> [percent]
 
 For every kind of traffic, the CPU time a request cost each of the two, and
-how much more or less it costs now. The two were loaded in turn in every
-round, so each round is a comparison of its own: the change is the median
-of the rounds' changes, which whatever else the machine did in a round
-does not move.
+how much more or less it costs now. The two were started again for every
+round and loaded in turn in it, so each round is a comparison of its own,
+of one start of each: the change is the median of the rounds' changes,
+which whatever else the machine did in a round does not move.
 
 A kind of traffic that costs over `percent` more (5 unless given), and more
 in every single round, is marked, and the program then ends with status 1.
-One run of the same proxy differs from the next by a few percent, so less
-than that says nothing with three rounds: take ten to see a small change.
+One start of the same proxy differs from the next by a few percent, so
+less than that says nothing with three rounds: take ten to see a small
+change.
 """
 import collections
 import json
