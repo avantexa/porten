@@ -111,7 +111,7 @@ done
 # A proxy that was started with this script's config and is still there has
 # the same ports, and takes some of the WebSockets.
 if grep -q "in use by another running instance" "$dir/old.log"; then
-    echo "another proxy runs here with $dir/Proxyfile: stop it first" >&2
+    echo "another proxy runs here with the config of an earlier run: stop it first" >&2
     exit 1
 fi
 # What the proxy says as it starts, where the kernel does TLS for it.
@@ -166,7 +166,13 @@ docker run -i --rm --name $watch --network host --ulimit nofile=$files:$files "$
                     elif ! runs $old; then
                         left=$seconds
                         echo "process $old has left, and process $new is the proxy"
-                        sed -n 's/.* \([0-9]* WebSockets handed to process [0-9]*\)$/as it left it said: \1/p' "$dir/old.log"
+                        sed -n 's/.* \([0-9]* WebSockets handed to process [0-9]*\)$/as it left it said: \1/p' "$dir/old.log" | tail -n 1
+                        # All of them, or some were another proxy's: one left
+                        # by a run in another directory shares these ports,
+                        # and what it takes is never handed over.
+                        handed=$(sed -n 's/.* \([0-9]*\) WebSockets handed to process [0-9]*$/\1/p' "$dir/old.log" | tail -n 1)
+                        [ "${handed:-0}" = "$count" ] ||
+                            stop "process $old handed ${handed:-no} WebSockets over, and $count were opened: see what it said in $dir/old.log (a proxy that another run left on ports 18080 and 18443 takes some of them)"
                     elif [ $seconds -ge 35 ]; then
                         stop "process $old has not left in half a minute: see what it said in $dir/old.log"
                     fi

@@ -154,7 +154,7 @@ haproxy ran 4 threads, and dropped 47 lines of its log
 
 The machine is a virtual one with 16 processors of a Xeon E5-2660 v4: the proxy had four of them, the backend four and the load four. HAProxy settled on AES-256-GCM over HTTP/3 in this run, as the `tls` line says, where the others had AES-128-GCM.
 
-What a held WebSocket takes of memory (`KiB/open`) is the same from one start of a proxy to the next. The five rounds of this run gave Porten 12.9 to 13.3, HAProxy 22.8 to 22.9, nginx 47.2 to 48.1 and Caddy 92.6 to 98.8; a second run that day, of WebSockets alone, gave 14.6 to 15.0, 23.1 to 23.3, 47.5 to 48.2 and 96.8 to 104.8. The nights before 2026-12-28 started each proxy once for all their rounds, and what they show for nginx (between 12 and 48) and for HAProxy (under 1) is not to be set beside these: this is the first kept run in which every round starts the proxies again.
+What a held WebSocket takes of memory (`KiB/open`) is the same in every round of a run, each with a start of its own: here Porten 12.9 to 13.3, HAProxy 22.8 to 22.9, nginx 47.2 to 48.1 and Caddy 92.6 to 98.8. A second run that day, of WebSockets alone, gave 14.6 to 15.0, 23.1 to 23.3, 47.5 to 48.2 and 96.8 to 104.8: Porten's is higher there, most likely because nothing had gone through the proxy before its WebSockets were opened, so that none of them found memory that earlier requests had used and given back. The nights up to 2026-12-28 started each proxy once for all their rounds, and what they show for nginx (between 12 and 48) and for HAProxy (under 1) is not to be set beside these: this is the first kept run in which every round starts the proxies again.
 
 ## What a change did
 
@@ -176,7 +176,7 @@ On Sundays the job also measures the image against itself: the same Porten twice
 
 A run waits for another that is under way on the same machine: they share a lock, `/tmp/porten-bench.lock` (`flock`, where there is one). Anything else that would disturb a measurement can hold the same lock, shared: `flock -s /tmp/porten-bench.lock cargo build`.
 
-The run printed above, and the table of the main README, are one of these nights, and stay as they are until another is written into them. `bench/readme.py <day>-<commit>.txt`, given a file the job kept with its `.json` beside it, writes both, and prints what the sentences around them rest on, which are written by hand. `tools/release.sh` says which night the README has, as a release is tagged.
+The run printed above, and the table of the main README, are one of these nights, and stay as they are until another is written into them. `bench/readme.py <day>-<commit>.txt`, given a file the job kept with its `.json` beside it, writes both, and prints what the sentences around them rest on, which are written by hand. `tools/release.sh` says which night the README has as it starts, before it has done anything.
 
 ## A hand-over to watch
 
