@@ -23,7 +23,10 @@ mod fds;
 
 use async_trait::async_trait;
 use daggy::NodeIndex;
-use log::{error, info, warn};
+// Porten: what a server said of its own starting and stopping at `info` is
+// `debug` here. The proxy runs a server for every worker, so each line came
+// once for each of them (FORK.md).
+use log::{debug, error, warn};
 use parking_lot::Mutex;
 pub use porten_runtime::{at_worker_start, RuntimeMetricsOpts, RuntimeOpts};
 use porten_runtime::{BlockingPoolOpts, Runtime, RuntimeBuilder};
@@ -218,23 +221,23 @@ impl Server {
             ShutdownSignal::FastShutdown => {
                 // Porten: the signal is not named. What says so need not be a signal (`RunArgs`),
                 // and SIGQUIT says the same as SIGTERM.
-                info!("Told to stop at once, exiting");
+                debug!("Told to stop at once, exiting");
                 ShutdownType::Quick
             }
             ShutdownSignal::GracefulTerminate => {
                 // we receive a graceful terminate, all instances are instructed to stop
-                info!("Told to stop, gracefully exiting");
+                debug!("Told to stop, gracefully exiting");
                 // graceful shutdown if there are listening sockets
-                info!("Broadcasting graceful shutdown");
+                debug!("Broadcasting graceful shutdown");
                 match self.shutdown_watch.send(true) {
                     Ok(_) => {
-                        info!("Graceful shutdown started!");
+                        debug!("Graceful shutdown started!");
                     }
                     Err(e) => {
                         error!("Graceful shutdown broadcast failed: {e}");
                     }
                 }
-                info!("Broadcast graceful shutdown complete");
+                debug!("Broadcast graceful shutdown complete");
 
                 self.execution_phase_watch
                     .send(ExecutionPhase::GracefulTerminate)
@@ -305,7 +308,7 @@ impl Server {
                     ready_notifier,
                 )
                 .await;
-            info!("service '{}' exited.", service_name);
+            debug!("service '{}' exited.", service_name);
         });
         service_runtime
     }
@@ -424,7 +427,7 @@ impl Server {
     /// through a signal, and will then wait for all services to finish and
     /// runtimes to exit.
     pub fn run(mut self, run_args: RunArgs) {
-        info!("Server starting");
+        debug!("Server starting");
 
         let conf = self.configuration.as_ref();
 
@@ -460,7 +463,7 @@ impl Server {
             .iter()
             .map(|(_, service)| service.name.clone())
             .collect();
-        info!("Starting services in dependency order: {:?}", service_names);
+        debug!("Starting services in dependency order: {:?}", service_names);
 
         // Start services in dependency order
         for (service_id, service) in startup_order {
@@ -494,12 +497,12 @@ impl Server {
                 .expect("Service notifier should exist");
 
             if !dependencies.is_empty() {
-                info!(
+                debug!(
                     "Service '{name}' will wait for dependencies: {:?}",
                     dependencies.iter().map(|s| &s.name).collect::<Vec<_>>()
                 );
             } else {
-                info!("Starting service: {}", name);
+                debug!("Starting service: {}", name);
             }
 
             let dependency_watches = dependencies
@@ -551,14 +554,14 @@ impl Server {
                 .as_ref()
                 .grace_period_seconds
                 .unwrap_or(EXIT_TIMEOUT);
-            info!("Graceful shutdown: grace period {}s starts", exit_timeout);
+            debug!("Graceful shutdown: grace period {}s starts", exit_timeout);
             thread::sleep(Duration::from_secs(exit_timeout));
             if let Some(stay) = STAY.get() {
                 while stay() {
                     thread::sleep(Duration::from_millis(100));
                 }
             }
-            info!("Graceful shutdown: grace period ends");
+            debug!("Graceful shutdown: grace period ends");
         }
 
         // Give tokio runtimes time to exit
@@ -579,7 +582,7 @@ impl Server {
         let shutdowns: Vec<_> = runtimes
             .into_iter()
             .map(|(rt, name)| {
-                info!("Waiting for runtimes to exit!");
+                debug!("Waiting for runtimes to exit!");
                 let join = thread::spawn(move || {
                     let start = Instant::now();
                     rt.shutdown_timeout(shutdown_timeout);
@@ -589,16 +592,16 @@ impl Server {
             })
             .collect();
         for (shutdown, name) in shutdowns {
-            info!("Waiting for service runtime {name} to exit");
+            debug!("Waiting for service runtime {name} to exit");
             match shutdown.join() {
                 Ok(elapsed) if !shutdown_timeout.is_zero() && elapsed >= shutdown_timeout => {
                     warn!("Service runtime {name} did not exit within {shutdown_timeout:?}")
                 }
-                Ok(elapsed) => info!("Service runtime {name} exited after {elapsed:?}"),
+                Ok(elapsed) => debug!("Service runtime {name} exited after {elapsed:?}"),
                 Err(e) => error!("Failed to shutdown service runtime {name}: {e:?}"),
             }
         }
-        info!("All runtimes exited, exiting now");
+        debug!("All runtimes exited, exiting now");
 
         self.execution_phase_watch
             .send(ExecutionPhase::Terminated)

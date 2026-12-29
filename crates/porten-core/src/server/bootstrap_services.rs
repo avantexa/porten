@@ -16,7 +16,7 @@
 
 #[cfg(unix)]
 pub use super::fds::Fds;
-use log::info;
+use log::debug;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -52,13 +52,15 @@ impl Bootstrap {
             return;
         }
 
-        info!("Bootstrap starting");
+        // Porten: these two were `info`: every worker has a server, and each
+        // said them (FORK.md).
+        debug!("Bootstrap starting");
 
         self.execution_phase_watch
             .send(ExecutionPhase::Bootstrap)
             .ok();
 
-        info!("Bootstrap done");
+        debug!("Bootstrap done");
 
         self.completed = true;
 

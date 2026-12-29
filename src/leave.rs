@@ -201,16 +201,22 @@ pub fn when_done(threads: Vec<JoinHandle<()>>, grace: Duration) {
         let mut stayed = false;
         while !threads.iter().all(JoinHandle::is_finished) {
             std::thread::sleep(LOOK);
-            empty = match left() {
+            let open = left();
+            empty = match open {
                 Some(_) => 0,
                 None => empty + 1,
             };
             let into = began.elapsed().as_secs_f64();
             if empty == 2 {
-                log::info!(
-                    "nothing is left to finish, {into:.1} s into a grace period of {} s: this proxy leaves",
-                    grace.as_secs()
-                );
+                // Unless it has said already that it leaves, at the end of
+                // the grace period, and the servers were slow to end:
+                // whoever set this said a line of their own.
+                if !LEAVES.load(SeqCst) {
+                    log::info!(
+                        "nothing is left to finish, {into:.1} s into a grace period of {} s: this proxy leaves",
+                        grace.as_secs()
+                    );
+                }
                 // Where the process stays after this, as a container's
                 // first one, Pingora's servers end their runtimes at the
                 // end of the grace period rather than wait.
@@ -237,7 +243,22 @@ pub fn when_done(threads: Vec<JoinHandle<()>>, grace: Duration) {
                     STALL.as_secs(),
                     grace.as_secs()
                 ),
-                Stay::No => {}
+                // Nothing else says that the grace period ran out:
+                // Pingora's servers said that it ends, each of them, and
+                // say nothing now (FORK.md). What is named may be a
+                // request that is cut here or a connection that was only
+                // idle, which goes with the process as it always did: no
+                // count the proxy keeps tells the two apart at this
+                // moment, so this is no warning. With nothing open the
+                // last of it ended just now: the next look, a moment
+                // on, says that nothing is left, and leaves.
+                Stay::No => {
+                    let Some(open) = open else { continue };
+                    log::info!(
+                        "the grace period of {} s is over, and this proxy leaves; what kept it until now: {open}",
+                        grace.as_secs()
+                    );
+                }
             }
             LEAVES.store(true, SeqCst);
         }

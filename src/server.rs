@@ -616,15 +616,14 @@ fn aside(storage: &std::path::Path, why: &str) -> Result<(), String> {
     log::logger().flush();
     crate::stop::listen()?;
     loop {
+        // The signal says in the log that it came (`stop`).
         if crate::stop::wait_for_signal_within(LOOK_FOR_THE_ONE_THAT_SERVES) {
-            log::info!("told to stop: leaving");
             return Ok(());
         }
         if !crate::takeover::someone_runs(storage) {
             log::info!("the proxy that served here is gone: this one starts again, to serve");
             let e = crate::takeback::start_again();
             if crate::stop::signal_came() {
-                log::info!("told to stop: leaving");
                 return Ok(());
             }
             return Err(format!("cannot start again: {e}"));

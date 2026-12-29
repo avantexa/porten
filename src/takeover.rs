@@ -867,8 +867,8 @@ pub fn stay_until_stopped() {
         "this proxy has handed over and holds nothing any more: it is the first process of its container, where leaving would have it started again, so it waits to be told to stop"
     );
     log::logger().flush();
+    // The signal says so in the log as it comes (`stop`).
     crate::stop::wait_for_signal();
-    log::info!("told to stop: leaving");
 }
 
 /// Asks the proxy that runs with this storage for its listening sockets.
