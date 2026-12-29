@@ -64,9 +64,10 @@ Every single run, with the time in the proxy and in the kernel apart, is in `ben
 - One run differs from the next by a few percent. Before believing a small difference, take more rounds (`ROUNDS=10`), and leave the machine alone meanwhile: a build running next to it is enough to spoil a round.
 - Two things are set differently from what a default config has, because the load generator is not a browser: nginx would close a connection after 1,000 requests, which a browser answers with a new one and the load generator does not, so that limit is lifted. And the load generator does not come back with a session it had before, so `new` is the full handshake every time, which is the dearest case.
 
+<!-- bench/readme.py writes from here -->
 ## The run of 2026-12-29
 
-One night's run, as it was printed, for `main` at `e8d202a`: on a virtual machine with 16 processors of a Xeon E5-2660 v4, the proxy on four of them, the backend on four and the load on four. The image is the one CI built of that commit, so its name is left out.
+One night's run, as it was printed, for `main` at `e8d202a`. The image is the one CI built of that commit, so its name is left out.
 
 ```
 measured   2026-12-29T08:01Z, 5 rounds of 10 s
@@ -149,10 +150,11 @@ haproxy                           145.7    0.24    0.44            52.6      761
 
 haproxy ran 4 threads, and dropped 47 lines of its log
 ```
+<!-- to here -->
 
-HAProxy settled on AES-256-GCM over HTTP/3 in this run, as the `tls` line says, where the others had AES-128-GCM.
+The machine is a virtual one with 16 processors of a Xeon E5-2660 v4: the proxy had four of them, the backend four and the load four. HAProxy settled on AES-256-GCM over HTTP/3 in this run, as the `tls` line says, where the others had AES-128-GCM.
 
-What a held WebSocket takes of memory (`KiB/open`) is the same from night to night for Porten, 12 to 13 KiB since 2026-12-13, and for Caddy, 90 to 101. For nginx it is not: between 12 and 48 in those nights, and this night's is the highest of them. HAProxy's was under 1 KiB until this run, the first in which every round starts the proxies again.
+What a held WebSocket takes of memory (`KiB/open`) is the same from one start of a proxy to the next. The five rounds of this run gave Porten 12.9 to 13.3, HAProxy 22.8 to 22.9, nginx 47.2 to 48.1 and Caddy 92.6 to 98.8; a second run that day, of WebSockets alone, gave 14.6 to 15.0, 23.1 to 23.3, 47.5 to 48.2 and 96.8 to 104.8. The nights before 2026-12-28 started each proxy once for all their rounds, and what they show for nginx (between 12 and 48) and for HAProxy (under 1) is not to be set beside these: this is the first kept run in which every round starts the proxies again.
 
 ## What a change did
 
@@ -173,6 +175,8 @@ Each night is held against the last one measured (`nightly.py`): for every kind 
 On Sundays the job also measures the image against itself: the same Porten twice, measured in turns as `BASE` does (`<day>-<commit>-twice.txt`). What the two differ by is what chance alone makes of five rounds, the least a step in the nightly numbers has to exceed to say anything, and it is not a failure of the commit. When each proxy was started once for a whole run, the two differed by 6.6% over HTTP/1.1, in every round. With a start for every round, their medians stayed within 3% of each other flat out. Three runs of one Porten, one after the other, with `plain`, `h1`, `h2` and `upload` alone, stayed within 4% of each other by the round that cost least for the short answers flat out, and within 6% for the upload. Started by hand from the Actions page, the job can be asked for either: to measure a commit again that was measured already, and to measure the image against itself on another day.
 
 A run waits for another that is under way on the same machine: they share a lock, `/tmp/porten-bench.lock` (`flock`, where there is one). Anything else that would disturb a measurement can hold the same lock, shared: `flock -s /tmp/porten-bench.lock cargo build`.
+
+The run printed above, and the table of the main README, are one of these nights, and stay as they are until another is written into them. `bench/readme.py <day>-<commit>.txt`, given a file the job kept with its `.json` beside it, writes both, and prints what the sentences around them rest on, which are written by hand. `tools/release.sh` says which night the README has, as a release is tagged.
 
 ## A hand-over to watch
 

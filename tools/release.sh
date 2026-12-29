@@ -39,6 +39,11 @@ tags=$(git ls-remote "$public" "refs/tags/$tag") || die "$public does not answer
 [ -z "$tags" ] || die "$public has a tag $tag already"
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "there is a tag $tag here already"
 
+# The README's benchmark is one night's run, and nothing renews it: say
+# which, since what is tagged cannot be changed afterwards.
+ran=$(sed -n 's/.*bench\/README\.md#the-run-of-\([0-9-]*\).*/\1/p' README.md | head -n 1)
+echo "release: the README's benchmark is the run of ${ran:-no day at all}; bench/readme.py writes another in" >&2
+
 if [ -n "$(git config --get user.signingkey || true)" ]; then
     git tag -s "$tag" -m "Porten $version" "$head"
 else

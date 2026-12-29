@@ -496,15 +496,12 @@ async fn watch(target: Arc<Target>, connections: usize, rate: u64, size: usize) 
 }
 
 async fn once(target: Arc<Target>, size: usize) -> Result<()> {
-    let tls = timeout(PATIENCE, target.open())
+    let mut tls = timeout(PATIENCE, target.open())
         .await
         .map_err(|_| failed("no answer to the upgrade"))??;
-    let end = Instant::now() + PATIENCE;
-    let talked = talk(tls, Arc::new(frame(size, [1, 2, 3, 4])), end, None).await;
-    match talked.messages {
-        0 => Err(failed("the message did not come back")),
-        _ => Ok(()),
-    }
+    let frame = frame(size, [1, 2, 3, 4]);
+    let mut back = vec![0u8; frame.len()];
+    there_and_back(&mut tls, &frame, &mut back).await
 }
 
 /// One WebSocket behind the proxy: the answer to its upgrade, and then

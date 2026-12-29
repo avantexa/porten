@@ -108,6 +108,12 @@ until grep -q "listening on https://" "$dir/old.log"; do
     fi
     sleep 0.25
 done
+# A proxy that was started with this script's config and is still there has
+# the same ports, and takes some of the WebSockets.
+if grep -q "in use by another running instance" "$dir/old.log"; then
+    echo "another proxy runs here with $dir/Proxyfile: stop it first" >&2
+    exit 1
+fi
 # What the proxy says as it starts, where the kernel does TLS for it.
 if ! grep -q "WebSockets go to a proxy that takes over" "$dir/old.log"; then
     echo "this proxy would not hand over WebSockets over TLS; it said:" >&2
