@@ -10,6 +10,10 @@ example.com {
 
 That is a complete config. It serves `example.com` over HTTPS with a certificate from Let's Encrypt, renews it, and redirects HTTP to HTTPS.
 
+![A running proxy is replaced while 10,000 WebSockets are open through it, and none of them closes](docs/handover.gif)
+
+Here a running proxy is replaced by a new one while 10,000 WebSockets over TLS are open through it, each sending a message and getting it back. None closes: they go over to the new process, and the slowest message of that second takes 15 ms. It is [bench/handover.sh](bench/handover.sh) with the 0.1.0 release on Linux, for you to run; [WebSockets that go to the new proxy](#websockets-that-go-to-the-new-proxy) says how it is done, and which connections it holds for.
+
 ## Who it is for
 
 Porten is made for a proxy that stands alone: at the edge of your own network, with no CDN or filtering service in front of it, or on a small machine at a site where nobody is. A homelab, a small company on its own servers, a remote site with little hardware.
@@ -18,9 +22,30 @@ Porten is made for a proxy that stands alone: at the edge of your own network, w
 - **A new version takes over without a gap.** The proxy that starts is handed the listening sockets of the one that runs, so there is no moment in which nobody listens, and requests in progress are finished by the one that had them. Where it is asked for, open WebSockets go over to the new proxy as well and their clients notice nothing: see [replacing a running proxy](#replacing-a-running-proxy), which also says which connections that holds for.
 - **It is one small program.** One binary and one file, no runtime, no database. It speaks HTTP/1.1, HTTP/2, [HTTP/3](#http3), WebSockets and [gRPC](#grpc), gets and renews [its certificates](#automatic-https), keeps [responses](#keeping-responses), and carries [other protocols](#ports-for-other-protocols) by port.
 - **It finds its sites where they run.** From the labels of [Docker](#docker) containers, and as an Ingress or Gateway API controller on [Kubernetes](#kubernetes).
-- **What a request costs is measured.** Once a day when something has changed, against nginx, Caddy and HAProxy on the same machine under the same load: [bench/README.md](bench/README.md) says how, and how to run it yourself.
+- **What a request costs is measured.** Once a day when something has changed, against nginx, Caddy and HAProxy on the same machine under the same load: [bench/README.md](bench/README.md) says how, and how to run it yourself, and [what it came to](#next-to-nginx-caddy-and-haproxy) is below.
 
 What it does not do is said where each thing is described. How to report a hole is in [SECURITY.md](SECURITY.md).
+
+## Next to nginx, Caddy and HAProxy
+
+Processor time for one request, in microseconds, with each proxy given as many requests as its connections carry: on the same machine, under the same load, with four workers each and the same work to do. Less is better. This is `main` on 2026-12-29 (`e8d202a`) beside nginx 1.30.8, Caddy 2.11.9 and HAProxy 3.4.9.
+
+| Traffic | Porten | nginx | Caddy | HAProxy |
+| --- | ---: | ---: | ---: | ---: |
+| HTTP/1.1 without TLS | 68 | 49 | 296 | 82 |
+| HTTP/1.1 over TLS | 75 | 72 | 320 | 108 |
+| HTTP/2 | 51 | 54 | 397 | 94 |
+| HTTP/3 | 71 | 96 | 395 | 71 |
+| HTTP/2, a new connection and TLS handshake for every request (250 a second) | 619 | 976 | 1,459 | 1,198 |
+| HTTP/2, a page of 33 KB compressed with gzip on the way | 922 | 1,481 | 1,350 | 418 |
+| HTTP/2, an upload of 16 KB | 106 | 106 | 567 | 213 |
+| WebSockets over TLS, a message of 128 bytes there and back | 32 | 40 | 45 | 53 |
+
+- **Where Porten costs more:** HTTP/1.1 without TLS, by 39% against nginx. And HAProxy compresses a page for less than half, with a library of its own that leaves the page half as large again (16.9 KB where the other three leave 11.2 to 11.3).
+- **Where it costs the same:** HTTP/1.1 over TLS and uploads against nginx, and HTTP/3 against HAProxy, which settled on AES-256-GCM there where the others had AES-128-GCM. One run differs from the next by a few percent.
+- **Looking through that upload for attacks**, with `protect` and `body on`, brings it from 106 to 385. The other three have nothing of the kind without something added to them.
+
+These numbers hold for the machine they were taken on; what carries over is how the proxies stand to each other. [The whole run](bench/README.md#the-run-of-2026-12-29) has the latencies, the requests a second and the memory, and [bench/README.md](bench/README.md) says what each proxy was set to and how to run it yourself.
 
 ## Quick start
 
@@ -1140,6 +1165,8 @@ With this, a WebSocket that is open when the proxy is replaced goes on with the 
 A WebSocket is two sockets and the bytes between them, and a socket can be given to another process. An upgrade on a `reverse_proxy` route is answered outside of Pingora's upstream side, over a connection of the proxy's own, and when the upstream agrees the client's connection is taken out of Pingora, setting or not (see `reverse_proxy`). With the setting on, if it speaks TLS, its TLS is moved into the kernel, which encrypts and decrypts from then on: Pingora and rustls still do the handshake and everything up to the upgrade, and the keys go from rustls to the kernel and nowhere else. An upstream reached over TLS is spoken to in the same way: the proxy does that handshake itself, as Pingora would (with the roots the system trusts, or those that `SSL_CERT_FILE` and `SSL_CERT_DIR` name, and the certificate held to the upstream's name), reads the upstream's TLS a record at a time so that rustls never holds part of one, and moves it into the kernel too once the upgrade is agreed, before the client is answered. What is left are two sockets with plain bytes on them. At a replacement they go to the new proxy over the control socket, with what was read from one end and not yet written to the other, and with what the proxy knows of the request, so that its line in the log is written by whichever proxy has it when it ends (`handed_over=1` says how often it moved).
 
 They go over a few at a time, in the order they came, while the others go on: each stops only for as long as its own few take, and one that the old proxy would close in its grace period before its turn goes over then. Once all have gone, the old proxy leaves if nothing else is left for it to finish; if it stays, it hands the memory they used back to the system. On one machine of 16 cores and 16 GB of memory, with plain WebSockets and their clients and upstream on the same machine, 550,000 went over in seven seconds and none was cut; no message waited more than 1.6 s, and the old proxy, which held 1.9 GB, was gone 0.2 s after the last of them. That is as many as the machine has memory for with both ends of every WebSocket on it: 600,000 could not be opened. With 400,000, which went over in five seconds, no message waited more than 0.35 s.
+
+To see it on a machine of your own, [bench/handover.sh](bench/handover.sh) opens 10,000 WebSockets over TLS through a proxy, replaces the proxy, and says every second how many are open and how many have closed. The recording at the top of this page is one run of it.
 
 As it starts, the proxy asks the kernel what it does of TLS, and says so in the log. That needs Linux and the kernel's `tls` module (`modprobe tls`; in a container, on the host). Without it, WebSockets over TLS are served and closed as without the setting, and those without TLS are still handed over.
 

@@ -14,6 +14,16 @@
 //!   ws hold <address> <name> <path> <connections>
 //!       opens the WebSockets, says `open opened=.. failed=..`, and keeps
 //!       them, saying nothing, until a line or the end of standard input
+//!   ws watch <address> <name> <path> <connections> <rate> <size>
+//!       opens the WebSockets, says `open opened=.. failed=..`, and sends
+//!       messages as `load` does until a line or the end of standard input;
+//!       says once a second how many are open, how many have closed, how
+//!       many messages came back in that second and how long the slowest of
+//!       them took, and at the end `done open=.. closed=.. messages=..`: for
+//!       watching what a proxy does to them (bench/handover.sh). A WebSocket
+//!       counts as closed when its connection ends, when anything comes
+//!       that no message asked for, or when a message is not back in ten
+//!       seconds; a message under way at the end is waited for
 //!
 //! A message is a binary frame of `size` bytes, masked as a client's must be.
 //! What comes back has to be the same bytes: the echo sends a frame back as
@@ -23,6 +33,7 @@
 
 use std::io::Error as IoError;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use rustls::client::Resumption;
@@ -249,6 +260,28 @@ struct Talked {
     failed: bool,
 }
 
+/// Sends the message and waits for it to come back, the same bytes.
+async fn there_and_back(
+    tls: &mut TlsStream<TcpStream>,
+    frame: &[u8],
+    back: &mut [u8],
+) -> Result<()> {
+    let exchange = async {
+        tls.write_all(frame).await?;
+        tls.flush().await?;
+        tls.read_exact(back).await?;
+        Ok::<_, IoError>(())
+    };
+    match timeout(PATIENCE, exchange).await {
+        Ok(Ok(())) if back == frame => Ok(()),
+        Ok(Ok(())) => Err(failed("a message came back changed")),
+        Ok(Err(e)) => Err(failed(format!("a WebSocket failed: {e}"))),
+        Err(_) => Err(failed(format!(
+            "a message did not come back in {PATIENCE:?}"
+        ))),
+    }
+}
+
 /// Sends a message, waits for it to come back, and so on until `end`: as
 /// fast as that goes, or once every `period`, the first at `first`.
 async fn talk(
@@ -272,29 +305,10 @@ async fn talk(
         if sent >= end {
             break;
         }
-        let exchange = async {
-            tls.write_all(&frame).await?;
-            tls.flush().await?;
-            tls.read_exact(&mut back).await?;
-            Ok::<_, IoError>(())
-        };
-        match timeout(PATIENCE, exchange).await {
-            Ok(Ok(())) if back == *frame => {}
-            Ok(Ok(())) => {
-                eprintln!("a message came back changed");
-                talked.failed = true;
-                break;
-            }
-            Ok(Err(e)) => {
-                eprintln!("a WebSocket failed: {e}");
-                talked.failed = true;
-                break;
-            }
-            Err(_) => {
-                eprintln!("a message did not come back in {PATIENCE:?}");
-                talked.failed = true;
-                break;
-            }
+        if let Err(e) = there_and_back(&mut tls, &frame, &mut back).await {
+            eprintln!("{e}");
+            talked.failed = true;
+            break;
         }
         let came = Instant::now();
         if came <= end {
@@ -362,6 +376,123 @@ async fn hold(target: Arc<Target>, connections: usize) {
     println!("open opened={} failed={failed}", open.len());
     go().await;
     drop(open);
+}
+
+/// What the WebSockets of `watch` have done since it last said so.
+#[derive(Default)]
+struct Watched {
+    closed: AtomicU64,
+    back: AtomicU64,
+    slowest: AtomicU64,
+}
+
+impl Watched {
+    /// One more has closed, and the first of them says why.
+    fn closed(&self, why: impl std::fmt::Display) {
+        if self.closed.fetch_add(1, Relaxed) == 0 {
+            eprintln!("the first to close: {why}");
+        }
+    }
+}
+
+/// Sends a message and waits for it to come back, as `talk` does, for as
+/// long as the WebSocket lasts or until `stop` says to end. Between two
+/// messages it reads: nothing is due then, so whatever comes, the end or a
+/// close frame, is the WebSocket closing, and is counted when it happens
+/// and not at the next message. A message under way at the stop is waited
+/// for, so that every one sent has come back or its WebSocket is counted.
+async fn keep(
+    mut tls: TlsStream<TcpStream>,
+    frame: Arc<Vec<u8>>,
+    pace: Option<(Instant, Duration)>,
+    watched: Arc<Watched>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
+    let mut back = vec![0u8; frame.len()];
+    let mut ticks = pace.map(|(first, period)| {
+        let mut ticks = interval_at(first.into(), period);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        ticks
+    });
+    loop {
+        if let Some(ticks) = &mut ticks {
+            let mut unasked = [0u8; 1];
+            tokio::select! {
+                _ = ticks.tick() => {}
+                _ = stop.changed() => return,
+                read = tls.read(&mut unasked) => {
+                    match read {
+                        Ok(0) => watched.closed("closed by the other end"),
+                        Ok(_) => watched.closed("sent something that no message asked for"),
+                        Err(e) => watched.closed(e),
+                    }
+                    return;
+                }
+            }
+        } else if *stop.borrow() {
+            return;
+        }
+        let sent = Instant::now();
+        if let Err(e) = there_and_back(&mut tls, &frame, &mut back).await {
+            watched.closed(e);
+            return;
+        }
+        watched.back.fetch_add(1, Relaxed);
+        watched
+            .slowest
+            .fetch_max(sent.elapsed().as_micros() as u64, Relaxed);
+    }
+}
+
+async fn watch(target: Arc<Target>, connections: usize, rate: u64, size: usize) {
+    let (open, failed) = target.open_many(connections).await;
+    println!("open opened={} failed={failed}", open.len());
+    let opened = open.len() as u64;
+    let start = Instant::now();
+    let period = (rate > 0).then(|| Duration::from_secs_f64(open.len() as f64 / rate as f64));
+    let count = open.len().max(1) as u32;
+    let watched = Arc::new(Watched::default());
+    let (stopping, stop) = tokio::sync::watch::channel(false);
+    let mut tasks = JoinSet::new();
+    for (i, tls) in open.into_iter().enumerate() {
+        let mask = (i as u32).wrapping_mul(2_654_435_761).to_be_bytes();
+        let frame = Arc::new(frame(size, mask));
+        let pace = period.map(|period| (start + period * i as u32 / count, period));
+        tasks.spawn(keep(tls, frame, pace, watched.clone(), stop.clone()));
+    }
+    let second = Duration::from_secs(1);
+    let mut seconds = interval_at((start + second).into(), second);
+    let line = go();
+    tokio::pin!(line);
+    let mut messages = 0;
+    loop {
+        tokio::select! {
+            _ = &mut line => break,
+            _ = seconds.tick() => {
+                let closed = watched.closed.load(Relaxed);
+                let back = watched.back.swap(0, Relaxed);
+                let slowest = watched.slowest.swap(0, Relaxed);
+                messages += back;
+                println!(
+                    "{:4} s   open {}   closed {closed}   came back {back}   slowest {:.1} ms",
+                    start.elapsed().as_secs(),
+                    opened - closed,
+                    slowest as f64 / 1000.0
+                );
+            }
+        }
+    }
+    // Each ends before its next message, or after the one it has under
+    // way, which is waited for.
+    let _ = stopping.send(true);
+    while tasks.join_next().await.is_some() {}
+    let closed = watched.closed.load(Relaxed);
+    messages += watched.back.load(Relaxed);
+    println!(
+        "done open={} closed={closed} messages={messages}",
+        opened - closed
+    );
+    // The connections close when the process ends.
 }
 
 async fn once(target: Arc<Target>, size: usize) -> Result<()> {
@@ -449,8 +580,9 @@ async fn main() {
             .await
         }
         "hold" => hold(target(), number(4) as usize).await,
+        "watch" => watch(target(), number(4) as usize, number(5), number(6) as usize).await,
         _ => {
-            eprintln!("usage: ws echo|once|load|hold ... (see the top of src/main.rs)");
+            eprintln!("usage: ws echo|once|load|hold|watch ... (see the top of src/main.rs)");
             std::process::exit(2);
         }
     }

@@ -64,6 +64,96 @@ Every single run, with the time in the proxy and in the kernel apart, is in `ben
 - One run differs from the next by a few percent. Before believing a small difference, take more rounds (`ROUNDS=10`), and leave the machine alone meanwhile: a build running next to it is enough to spoil a round.
 - Two things are set differently from what a default config has, because the load generator is not a browser: nginx would close a connection after 1,000 requests, which a browser answers with a new one and the load generator does not, so that limit is lifted. And the load generator does not come back with a session it had before, so `new` is the full handshake every time, which is the dearest case.
 
+## The run of 2026-12-29
+
+One night's run, as it was printed, for `main` at `e8d202a`: on a virtual machine with 16 processors of a Xeon E5-2660 v4, the proxy on four of them, the backend on four and the load on four. The image is the one CI built of that commit, so its name is left out.
+
+```
+measured   2026-12-29T08:01Z, 5 rounds of 10 s
+porten     main at e8d202a, the image CI built of it, 4 workers
+nginx      nginx/1.30.8, OpenSSL 3.5.9, 4 workers
+caddy      v2.11.9, 4 threads
+haproxy    3.4.9-ab5581f, OpenSSL 3.5.9, 4 threads
+machine    Linux 6.8.0-155-generic, Intel(R) Xeon(R) CPU E5-2660 v4 @ 2.00GHz, 16 processors
+processors proxy 0-3, backend 4-7, load 8-11; load average 1.44 0.30 0.10
+tls        TLS_AES_128_GCM_SHA256, X25519; but haproxy over h3: TLS_AES_256_GCM_SHA384, X25519
+
+HTTP/1.1 without TLS, the median of 5 rounds
+                              at 2,000 a second                   flat out
+                 CPU µs/request  p50 ms  p99 ms  CPU µs/request requests/s  bytes/answer    MiB
+porten                    104.9    0.29    0.58            68.1      58682           150    9.9
+nginx                      86.2    0.27    0.53            49.1      81469           150   10.9
+caddy                     339.3    0.74    2.74           295.6      13148           142   21.0
+haproxy                   130.7    0.32    0.61            82.3      48540           126   21.6
+
+HTTP/1.1 over TLS, the median of 5 rounds
+                              at 2,000 a second                   flat out
+                 CPU µs/request  p50 ms  p99 ms  CPU µs/request requests/s  bytes/answer    MiB
+porten                    125.0    0.30    0.56            75.0      52832           181   10.7
+nginx                     130.8    0.27    0.48            72.5      55162           150   12.2
+caddy                     414.5    0.53    2.06           319.6      12185           175   22.9
+haproxy                   189.1    0.32    0.55           108.1      37002           126   23.2
+
+HTTP/2, the median of 5 rounds
+                              at 2,000 a second                   flat out
+                 CPU µs/request  p50 ms  p99 ms  CPU µs/request requests/s  bytes/answer    MiB
+porten                    118.7    0.30    0.61            50.6      78774            30   16.2
+nginx                     116.1    0.28    0.53            54.1      73989            69   13.6
+caddy                     514.4    0.73    3.97           397.0       9881            28   31.2
+haproxy                   181.9    0.34    0.65            93.8      42585            82   24.6
+
+HTTP/3, the median of 5 rounds
+                              at 2,000 a second                   flat out
+                 CPU µs/request  p50 ms  p99 ms  CPU µs/request requests/s  bytes/answer    MiB
+porten                    168.3    0.39    0.88            70.7      56443            69   18.1
+nginx                     188.6    0.27    0.53            96.1      17208            62   15.1
+caddy                     665.7    0.86    5.05           395.3       9908            62   31.2
+haproxy                   219.4    0.38    0.76            71.3      56096           109   25.5
+
+HTTP/2, a new connection for every request, the median of 5 rounds
+                                at 250 a second
+                 CPU µs/request  p50 ms  p99 ms  bytes/answer    MiB
+porten                    619.4    4.43    6.44           143   18.1
+nginx                     976.2    5.81   11.28           118   15.1
+caddy                    1459.3    6.74   13.36           171   25.6
+haproxy                  1198.4    6.11    9.46           118   25.8
+
+HTTP/2, a page of 33 KB compressed with gzip on the way, the median of 5 rounds
+                                at 500 a second                   flat out
+                 CPU µs/request  p50 ms  p99 ms  CPU µs/request requests/s  bytes/answer    MiB
+porten                   1029.5    2.34    5.33           922.1       4344         11179   18.1
+nginx                    1569.5    3.27    8.33          1480.7       2703         11301   15.6
+caddy                    1445.4    3.12    7.23          1349.7       2967         11306  328.6
+haproxy                   583.7    0.99    1.78           418.0       9560         16886   29.8
+
+HTTP/2, an upload of 16 KB, the median of 5 rounds
+                                at 500 a second                   flat out
+                 CPU µs/request  p50 ms  p99 ms  CPU µs/request requests/s  bytes/answer    MiB
+porten                    219.4    0.56    0.96           106.1      35827            32   25.3
+nginx                     205.5    0.48    0.77           106.3      35378            69   20.2
+caddy                     763.9    1.02    2.04           566.8       6953            42   55.5
+haproxy                   392.4    0.73    1.45           212.7      18787           134   29.4
+
+HTTP/2, an upload of 16 KB that is looked through, the median of 5 rounds
+                                at 500 a second                   flat out
+                 CPU µs/request  p50 ms  p99 ms  CPU µs/request requests/s  bytes/answer    MiB
+porten                    514.2    1.67    3.14           384.9      10401            32   25.8
+
+WebSockets over TLS, a message of 128 bytes to an echo and back, the median of 5 rounds
+                   300 open, at 2,000 messages a second                   flat out      2,000 opened and held
+                         CPU µs/message  p50 ms  p99 ms  CPU µs/message messages/s  CPU µs/open  KiB/open    MiB
+porten                             95.6    0.21    0.38            32.1     124612        624.1      13.0   38.0
+nginx                             111.2    0.23    0.43            40.3      99280       1059.3      47.7  123.3
+caddy                             135.1    0.23    0.42            44.6      88682       1398.5      96.8  273.5
+haproxy                           145.7    0.24    0.44            52.6      76100       1170.5      22.8   76.6
+
+haproxy ran 4 threads, and dropped 47 lines of its log
+```
+
+HAProxy settled on AES-256-GCM over HTTP/3 in this run, as the `tls` line says, where the others had AES-128-GCM.
+
+What a held WebSocket takes of memory (`KiB/open`) is the same from night to night for Porten, 12 to 13 KiB since 2026-12-13, and for Caddy, 90 to 101. For nginx it is not: between 12 and 48 in those nights, and this night's is the highest of them. HAProxy's was under 1 KiB until this run, the first in which every round starts the proxies again.
+
 ## What a change did
 
 `BASE` names an image of Porten from before the change, and the run then measures that one and the Porten under test, and nobody else: nginx, Caddy and HAProxy have not changed, and without them a run takes a quarter of an hour.
@@ -83,6 +173,10 @@ Each night is held against the last one measured (`nightly.py`): for every kind 
 On Sundays the job also measures the image against itself: the same Porten twice, measured in turns as `BASE` does (`<day>-<commit>-twice.txt`). What the two differ by is what chance alone makes of five rounds, the least a step in the nightly numbers has to exceed to say anything, and it is not a failure of the commit. When each proxy was started once for a whole run, the two differed by 6.6% over HTTP/1.1, in every round. With a start for every round, their medians stayed within 3% of each other flat out. Three runs of one Porten, one after the other, with `plain`, `h1`, `h2` and `upload` alone, stayed within 4% of each other by the round that cost least for the short answers flat out, and within 6% for the upload. Started by hand from the Actions page, the job can be asked for either: to measure a commit again that was measured already, and to measure the image against itself on another day.
 
 A run waits for another that is under way on the same machine: they share a lock, `/tmp/porten-bench.lock` (`flock`, where there is one). Anything else that would disturb a measurement can hold the same lock, shared: `flock -s /tmp/porten-bench.lock cargo build`.
+
+## A hand-over to watch
+
+`bench/handover.sh [porten]` is no measurement: it shows a running proxy being replaced while WebSockets are open through it, which the main README describes under "WebSockets that go to the new proxy". It starts the echo of `ws/` and a proxy with `websocket_handover`, opens 10,000 WebSockets over TLS 1.3 through it (`COUNT`) that send 2,000 messages a second between them (`RATE`), and after five seconds starts a second proxy with `run --replace`. A line a second says how many WebSockets are open, how many have closed, how many messages came back and how long the slowest took. A WebSocket counts as closed the moment its connection ends, or when a message is not back in ten seconds. The script ends when every WebSocket has sent a message through the new proxy alone, and fails if one has closed or the proxy was not replaced. The proxy is `target/release/porten` of this tree, or the program named, a release's for one. It needs Linux with TLS in the kernel (`sudo modprobe tls`) and Docker, and uses ports 18080, 18443 and 19000. Run twice within a minute, the second run opens its WebSockets slowly: the ports of the first are not free yet.
 
 ## Settings
 
