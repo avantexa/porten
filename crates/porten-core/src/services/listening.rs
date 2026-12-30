@@ -32,7 +32,7 @@ use crate::server::ShutdownWatch;
 use crate::services::Service as ServiceTrait;
 
 use async_trait::async_trait;
-use log::{debug, error, info};
+use log::{debug, error};
 use porten_error::Result;
 use porten_runtime::current_handle;
 use porten_timeout::timeout;
@@ -192,7 +192,8 @@ impl<A: ServerApp + Send + Sync + 'static> Service<A> {
                                 // happen in the initial read
                                 continue;
                             }
-                            info!("Shutting down {}", stack.as_str());
+                            // Porten: `info` in Pingora, said by every worker (FORK.md).
+                            debug!("Shutting down {}", stack.as_str());
                             break;
                         }
                         Err(e) => {

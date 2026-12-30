@@ -73,6 +73,37 @@ async fn a_proxy_with_nothing_open_leaves_at_once() {
     );
 }
 
+/// A start and a stop say each thing once, however many workers the proxy
+/// has: the servers of Pingora's code, one for each worker, said every
+/// step of their own starting and stopping, some ninety lines for a start
+/// with sixteen workers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_and_a_stop_say_each_thing_once() {
+    let upstream = Upstream::start("up").await;
+    let (http, https) = (free_port(), free_port());
+    let mut proxy = Proxy::start(&config(http, https, upstream.port), http);
+    assert_eq!(ask(http).await.as_deref(), Ok("up"));
+    proxy.signal("TERM");
+    assert!(proxy.wait_exit(Duration::from_secs(10)), "{}", proxy.log());
+    let log = proxy.log();
+    assert!(log.contains(" told to stop\n"), "{log}");
+    // What was said, without when, and without the line of the request.
+    let mut said: Vec<&str> = log
+        .lines()
+        .filter(|line| !line.contains(" request client="))
+        .filter_map(|line| line.split_once(' ').map(|(_when, said)| said))
+        .collect();
+    let lines = said.len();
+    said.sort_unstable();
+    said.dedup();
+    assert_eq!(
+        said.len(),
+        lines,
+        "something is said more than once:\n{log}"
+    );
+    assert!(lines <= 12, "{lines} lines for a start and a stop:\n{log}");
+}
+
 /// A request in progress keeps the proxy until it has been answered, and
 /// no longer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -90,6 +121,30 @@ async fn a_request_in_progress_keeps_it_until_it_is_answered() {
     );
     assert_eq!(asked.await.unwrap().as_deref(), Ok("slow"));
     assert!(proxy.wait_exit(Duration::from_secs(5)), "{}", proxy.log());
+}
+
+/// A proxy that leaves at the end of its grace period with something
+/// still open says so, and what: nothing else in its log tells that stop
+/// from one in which everything was finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_the_grace_period_is_said() {
+    let upstream = Upstream::start_slow("slow", Duration::from_secs(8)).await;
+    let (http, https) = (free_port(), free_port());
+    let config = config(http, https, upstream.port)
+        .replace(&format!("grace_period {GRACE}"), "grace_period 2");
+    let mut proxy = Proxy::start(&config, http);
+    let asked = tokio::spawn(ask(http));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    proxy.signal("TERM");
+    assert!(proxy.wait_exit(Duration::from_secs(6)), "{}", proxy.log());
+    let log = proxy.log();
+    assert!(
+        log.contains(
+            "the grace period of 2 s is over, and this proxy leaves; what kept it until now: connections"
+        ),
+        "{log}"
+    );
+    asked.abort();
 }
 
 /// A connection with no request on it keeps the proxy too: a request may

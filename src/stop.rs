@@ -99,6 +99,20 @@ pub fn wait_until_told() -> How {
 
 /// A signal to stop has come.
 fn signalled(how: How) {
+    // The one line that says so: Pingora's servers, one for each worker,
+    // say nothing of their own any more (FORK.md). It is said before anyone
+    // who waits for the signal is woken, who may be the thread that ends
+    // the process, and by the first signal alone; only this thread, the
+    // one that hears signals, comes here. "At once" is said where it is
+    // what happens: a proxy that has told itself to stop, after a
+    // hand-over, goes on finishing whatever a signal says.
+    if !signal_came() {
+        if how == How::AtOnce && !stopping() {
+            log::info!("told to stop at once");
+        } else {
+            log::info!("told to stop");
+        }
+    }
     let (come, wake) = &OUTSIDE;
     *come.lock().unwrap_or_else(|e| e.into_inner()) = true;
     wake.notify_all();
