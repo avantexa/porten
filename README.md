@@ -10,6 +10,10 @@ example.com {
 
 That is a complete config. It serves `example.com` over HTTPS with a certificate from Let's Encrypt, renews it, and redirects HTTP to HTTPS.
 
+![A running proxy is replaced while 10,000 WebSockets are open through it, and none of them closes](docs/handover.gif)
+
+Here a running proxy is replaced by a new one while 10,000 WebSockets over TLS are open through it, each sending a message and getting it back. None closes: they go over to the new process, and the slowest message of that second takes 15 ms. It is [bench/handover.sh](bench/handover.sh) with the 0.1.0 release on Linux, for you to run; [WebSockets that go to the new proxy](#websockets-that-go-to-the-new-proxy) says how it is done, and which connections it holds for.
+
 ## Who it is for
 
 Porten is made for a proxy that stands alone: at the edge of your own network, with no CDN or filtering service in front of it, or on a small machine at a site where nobody is. A homelab, a small company on its own servers, a remote site with little hardware.
@@ -18,9 +22,34 @@ Porten is made for a proxy that stands alone: at the edge of your own network, w
 - **A new version takes over without a gap.** The proxy that starts is handed the listening sockets of the one that runs, so there is no moment in which nobody listens, and requests in progress are finished by the one that had them. Where it is asked for, open WebSockets go over to the new proxy as well and their clients notice nothing: see [replacing a running proxy](#replacing-a-running-proxy), which also says which connections that holds for.
 - **It is one small program.** One binary and one file, no runtime, no database. It speaks HTTP/1.1, HTTP/2, [HTTP/3](#http3), WebSockets and [gRPC](#grpc), gets and renews [its certificates](#automatic-https), keeps [responses](#keeping-responses), and carries [other protocols](#ports-for-other-protocols) by port.
 - **It finds its sites where they run.** From the labels of [Docker](#docker) containers, and as an Ingress or Gateway API controller on [Kubernetes](#kubernetes).
-- **What a request costs is measured.** Once a day when something has changed, against nginx, Caddy and HAProxy on the same machine under the same load: [bench/README.md](bench/README.md) says how, and how to run it yourself.
+- **What a request costs is measured.** Once a day when something has changed, against nginx, Caddy and HAProxy on the same machine under the same load: [bench/README.md](bench/README.md) says how, and how to run it yourself, and [what it came to](#next-to-nginx-caddy-and-haproxy) is below.
 
 What it does not do is said where each thing is described. How to report a hole is in [SECURITY.md](SECURITY.md).
+
+## Next to nginx, Caddy and HAProxy
+
+<!-- bench/readme.py writes from here -->
+Processor time for one request, in microseconds, with each proxy given as many requests as its connections carry: on the same machine, under the same load, with four workers each and the same work to do. Less is better. This is `main` on 2026-12-29 (`e8d202a`) beside nginx 1.30.8, Caddy 2.11.9 and HAProxy 3.4.9.
+
+| Traffic | Porten | nginx | Caddy | HAProxy |
+| --- | ---: | ---: | ---: | ---: |
+| HTTP/1.1 without TLS | 68 | 49 | 296 | 82 |
+| HTTP/1.1 over TLS | 75 | 72 | 320 | 108 |
+| HTTP/2 | 51 | 54 | 397 | 94 |
+| HTTP/3 | 71 | 96 | 395 | 71 |
+| HTTP/2, a new connection and TLS handshake for every request (250 a second) | 619 | 976 | 1,459 | 1,198 |
+| HTTP/2, a page of 33 KB compressed with gzip on the way | 922 | 1,481 | 1,350 | 418 |
+| HTTP/2, an upload of 16 KB | 106 | 106 | 567 | 213 |
+| WebSockets over TLS, a message of 128 bytes there and back | 32 | 40 | 45 | 53 |
+
+<!-- to here -->
+
+- **Where Porten costs more:** HTTP/1.1 without TLS, by 39% against nginx. And HAProxy compresses a page for less than half, with a library of its own that leaves the page half as large again (16.9 KB where the other three leave 11.2 to 11.3).
+- **Where it costs the same:** HTTP/1.1 over TLS and uploads against nginx, and HTTP/3 against HAProxy, which settled on AES-256-GCM there where the others had AES-128-GCM. One run differs from the next by a few percent.
+- **Looking through that upload for attacks**, with `protect` and `body on`, brings it from 106 to 385. The other three have nothing of the kind without something added to them.
+- **Memory:** a WebSocket held open over TLS takes 13 to 15 KiB of Porten's own memory, 23 of HAProxy's, 47 to 48 of nginx's and 93 to 105 of Caddy's: the ten rounds of two runs, each round from a fresh start of the four.
+
+These numbers hold for the machine they were taken on; what carries over is how the proxies stand to each other. [The whole run](bench/README.md#the-run-of-2026-12-29) has the latencies, the requests a second and the memory, and [bench/README.md](bench/README.md) says what each proxy was set to and how to run it yourself.
 
 ## Quick start
 
@@ -200,7 +229,7 @@ reverse_proxy /api/* 10.0.0.1:8080 10.0.0.2:8080 {
   - **Over TLS** (`https://_https._tcp.app.example.com`) a target is asked for, and its certificate held to, the name the records are of, `app.example.com`, not the target's own name, as RFC 9525 has it, unless `tls { server_name }` says otherwise.
   - On a TCP or UDP port it is written the same way, without a port, and asked of the system's resolvers. `forward_auth` and `mirror` do not take one.
 - An upstream that sends nothing for 60 seconds while a request waits on it gets the request answered with `504`. `timeout <seconds>` inside the block changes that for the route; the request is not retried. The same limit covers WebSockets, so raise it for connections that stay quiet for longer (`timeout 3600`).
-- **A WebSocket is carried by the proxy itself** once its upstream has agreed, not by Pingora: it reads a connection only when something has come, into a buffer the WebSockets of a thread share, so an idle one holds no buffer of its own. Over TLS, 2,000 held through one proxy took 12 KiB each, where Pingora had taken 57 (nginx: 21), and a message took 27% less of the processor. Every HTTP/1.1 connection is lent to Pingora through one more step for that, which in six rounds of requests flat out, plain and over TLS, cost nothing that could be told from one start to the next. When one end says it is done, the other is told and has five seconds from its last word to finish, where Pingora closed both at once and lost what was still on its way. A client that renews its TLS keys goes on. A WebSocket whose upstream is reached over TLS, or whose client sent anything before its upgrade was answered, is carried by Pingora as before; the route's `timeout`, `forward_auth`, bans and the access log hold for every one.
+- **A WebSocket is carried by the proxy itself** once its upstream has agreed, not by Pingora: it reads a connection only when something has come, into a buffer the WebSockets of a thread share, so an idle one holds no buffer of its own. Over TLS, 2,000 held through one proxy took 12 to 13 KiB each, where Pingora had taken 57 (what the others take is [next to them](#next-to-nginx-caddy-and-haproxy)), and a message took 27% less of the processor. Every HTTP/1.1 connection is lent to Pingora through one more step for that, which in six rounds of requests flat out, plain and over TLS, cost nothing that could be told from one start to the next. When one end says it is done, the other is told and has five seconds from its last word to finish, where Pingora closed both at once and lost what was still on its way. A client that renews its TLS keys goes on. A WebSocket whose upstream is reached over TLS, or whose client sent anything before its upgrade was answered, is carried by Pingora as before; the route's `timeout`, `forward_auth`, bans and the access log hold for every one.
 - A request body larger than the global `max_body` is refused with `413`. `max_body <size>` inside the block sets a different limit for the route.
 - The request path and `Host` header are passed through as they came, except that `.` and `..` in the path are resolved first, see "How a path is read". `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` are set to what the proxy saw, replacing any the client sent. Requests that arrive through one of the `trusted_proxies` keep theirs, with the proxy's address added to `X-Forwarded-For`. Every other header in which a proxy says who the client is or how it came is removed from a client's request: `Forwarded`, `X-Real-IP` and the rest of the `X-Forwarded-` family, such as `X-Forwarded-Port` and `X-Forwarded-User`. So is a header that differs from one of these, or from another one the proxy writes, only by an underscore in place of a hyphen (`X_Forwarded_For`, `Client_Cert`): an application in PHP, Python or Ruby cannot tell the two apart. To send such a header yourself, set it with `header_up`.
 - `strip_prefix` inside the block removes the directive's path from the request before it goes upstream: with `reverse_proxy /api/* :3000`, a request for `/api/users` reaches the upstream as `/users`. Without it the path is passed through unchanged.
@@ -1141,6 +1170,8 @@ A WebSocket is two sockets and the bytes between them, and a socket can be given
 
 They go over a few at a time, in the order they came, while the others go on: each stops only for as long as its own few take, and one that the old proxy would close in its grace period before its turn goes over then. Once all have gone, the old proxy leaves if nothing else is left for it to finish; if it stays, it hands the memory they used back to the system. On one machine of 16 cores and 16 GB of memory, with plain WebSockets and their clients and upstream on the same machine, 550,000 went over in seven seconds and none was cut; no message waited more than 1.6 s, and the old proxy, which held 1.9 GB, was gone 0.2 s after the last of them. That is as many as the machine has memory for with both ends of every WebSocket on it: 600,000 could not be opened. With 400,000, which went over in five seconds, no message waited more than 0.35 s.
 
+To see it on a machine of your own, [bench/handover.sh](bench/handover.sh) opens 10,000 WebSockets over TLS through a proxy, replaces the proxy, and says every second how many are open and how many have closed. The recording at the top of this page is one run of it.
+
 As it starts, the proxy asks the kernel what it does of TLS, and says so in the log. That needs Linux and the kernel's `tls` module (`modprobe tls`; in a container, on the host). Without it, WebSockets over TLS are served and closed as without the setting, and those without TLS are still handed over.
 
 Handed over are WebSockets over HTTP/1.1, with or without TLS on either side: TLS 1.3 and 1.2, with AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305, which is every cipher the proxy offers. They are counted like the others: in `porten_long_lived_requests`, against the room for connections, by `least_conn` and `random` in the proxy that answered the upgrade, closed after the route's `timeout` without a word, and closed a few at a time over the grace period when a proxy is stopped with nobody to take over.
@@ -1614,7 +1645,7 @@ Over HTTP/2 and HTTP/3 a client may have 1 MiB of request bodies under way on a 
 
 A route's `timeout` defaults to 60 seconds, the same as the other limits on waiting, and that is deliberate. While requests are flowing, each worker holds a small timer for every 10 ms up to the end of its longest timeout, and timeouts of the same length share them. Every other length in use (a route with `timeout 3600`) adds its own, about 25 KiB per second of timeout for each busy worker: 7 MiB per worker for 300 seconds. That memory is taken while there is traffic and reused afterwards. `idle_timeout` is not among these and may be as long as you like: the connections with no request on them are looked through once a second.
 
-An open connection costs memory for as long as it is open, whether anything moves on it or not. For a WebSocket, count on about 12 KiB over TLS and less without it, or about 4 KiB with `websocket_handover`, see there. The kernel adds about 4 KiB for each socket, and a proxied connection has two. Memory that connections used is kept by the process after they close and used again for the next ones. Each worker also keeps blocks of memory that its requests free, of the sizes requests take, and gives them to the next requests: as many as the requests it serves at once rise and fall by, and 1 MiB for a worker at the most. What it has not needed for a second goes back, so a worker with nothing to do keeps none, and all of it goes back before memory is handed back to the system. When a wave of connections has gone, with fewer than half of them left for five seconds, the proxy hands the memory they used back to the system and says so in its log. That is done on Linux with the GNU C library, which is what the container image has; elsewhere the proxy stays at the size the wave made it. There the proxy also turns transparent huge pages off for itself when it starts, whatever the system's setting: with them the memory handed back is filled again 2 MiB at a time, and the proxy ends up larger than if it had kept it.
+An open connection costs memory for as long as it is open, whether anything moves on it or not. For a WebSocket, count on 13 to 15 KiB over TLS and less without it, or about 4 KiB with `websocket_handover`, see there. The kernel adds about 4 KiB for each socket, and a proxied connection has two. Memory that connections used is kept by the process after they close and used again for the next ones. Each worker also keeps blocks of memory that its requests free, of the sizes requests take, and gives them to the next requests: as many as the requests it serves at once rise and fall by, and 1 MiB for a worker at the most. What it has not needed for a second goes back, so a worker with nothing to do keeps none, and all of it goes back before memory is handed back to the system. When a wave of connections has gone, with fewer than half of them left for five seconds, the proxy hands the memory they used back to the system and says so in its log. That is done on Linux with the GNU C library, which is what the container image has; elsewhere the proxy stays at the size the wave made it. There the proxy also turns transparent huge pages off for itself when it starts, whatever the system's setting: with them the memory handed back is filled again 2 MiB at a time, and the proxy ends up larger than if it had kept it.
 
 ## Tracing
 

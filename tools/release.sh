@@ -23,6 +23,11 @@ echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || die "a ta
 public=${PORTEN_PUBLIC:-github}
 cd "$(dirname "$0")/.."
 
+# The README's benchmark is one night's run, and nothing renews it: say
+# which before anything else, while the release can still be put off.
+ran=$(sed -n 's/.*bench\/README\.md#the-run-of-\([0-9-]*\).*/\1/p' README.md | head -n 1)
+echo "release: the README's benchmark is the run of ${ran:-no day at all}; bench/readme.py writes another in" >&2 || true
+
 [ -z "$(git status --porcelain)" ] || die "the tree has changes that are not committed"
 said=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 [ "$said" = "$version" ] || die "Cargo.toml says $said"
